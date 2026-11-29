@@ -65,7 +65,7 @@ async function mergePlan(client,kind,targetId,sourceIds,options={}) {
  if(kind==='self_attendance' && !target.selfie_url) reject('Choose a main account with a working enrolled face so the employee can continue punching.');
  const site=kind==='regular'?'ward_id':'kothi_id';
  for(const source of sources) {
-  if(source[site]!==target[site] || (kind==='self_attendance' && source.city_id!==target.city_id)) reject('Employees must belong to the same city and site before merging.');
+  if(!options.finalLocation && (source[site]!==target[site] || (kind==='self_attendance' && source.city_id!==target.city_id))) reject('Select a final city and site to merge accounts with different postings.');
   // The chosen main profile keeps its credentials and enrolled face. Retired
   // self_attendance credentials are retained separately, with reset invalidation.
   // Inactive duplicates can donate their history to the active main account.

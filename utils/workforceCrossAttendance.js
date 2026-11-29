@@ -38,7 +38,7 @@ function mappedRow(row,sourceKind,targetKind,targetId,evidence={}){
  value.transfer_original={kind:sourceKind,record:row,evidence};
  return value;
 }
-async function planTransfer(client,target,sources,resolutions={}){
+async function planTransfer(client,target,sources,resolutions={},finalLocation=null){
  await ready(client);
  const reviewedIds=new Set(require('../config/selfAttendanceRecordsIdentities').flatMap(group=>group.profileIds));
  if([target,...sources].some(person=>person.kind==='self_attendance' && reviewedIds.has(person.id)))fail('This profile has reviewed attendance identity links. Reconcile those links before transferring systems.');
@@ -135,7 +135,10 @@ async function planTransfer(client,target,sources,resolutions={}){
  for(const choice of choices){
   if(choice.chosen.kind===target.kind)continue;
   const row=choice.chosen.row;
-  if(target.kind==='regular' && row.kothi_id==null)fail(`Physical site was not recorded for attendance on ${choice.date}. Review and confirm its historical site before transferring. All original records remain unchanged.`);
+  if((target.kind==='regular' && row.kothi_id==null)||(target.kind==='self_attendance' && row.ward_id==null)){
+   if(!finalLocation?.confirmMissingHistory)fail(`Physical site was not recorded for attendance on ${choice.date}. Select a final city/site and confirm using it for records with missing historical sites. All original records remain unchanged.`);
+   choice.historicalSite=finalLocation.site_id;
+  }
   choice.evidence={};
   for(const type of ['in','out']){
    const capture=captureById.get(row[`supervisor_${type}_capture`]);
@@ -150,7 +153,7 @@ async function planTransfer(client,target,sources,resolutions={}){
   for(const leave of sourceLeaves.filter(l=>l.status==='approved')){
    const date=String(leave.requested_date).slice(0,10);
    if(days.has(date))fail(`Approved leave and attendance both exist on ${date}. Reconcile them before transferring systems.`);
-   leaves.push({date,leave_type:leave.leave_type,emp_id:target.id,ward_id:target.site_id,transfer_original:{kind:sources[0].kind,record:leave}});
+   leaves.push({date,leave_type:leave.leave_type,emp_id:target.id,ward_id:finalLocation?.site_id??target.site_id,transfer_original:{kind:sources[0].kind,record:leave}});
   }
  }
  const sourceLeaveRows=target.kind==='self_attendance'?choices.filter(c=>c.chosen.kind==='regular' && c.chosen.row.leave_type):[];
@@ -201,6 +204,7 @@ async function applyTransfer(client,plan,audit){
  for(const choice of plan.choices){
   if(choice.chosen.kind===plan.kind)continue;
   const row=mappedRow(choice.chosen.row,choice.chosen.kind,plan.kind,plan.targetId,choice.evidence);
+  if(choice.historicalSite){row.ward_id=choice.historicalSite;row.transfer_original.reviewed_site={site_id:choice.historicalSite,basis:'Explicit merge confirmation for missing historical site'};}
   // Leave-only regular rows become approved leave, with their original payload
   // retained in the archive rather than a fabricated self punch-in.
   if(plan.kind==='self_attendance' && !row.punch_in && choice.chosen.row.leave_type)continue;

@@ -12,6 +12,7 @@ const {ensureMergeSchema}=require('../utils/employeeAliases');
 const {retainMergedLogins}=require('../utils/selfAttendanceMergeLogin');
 const recovery=require('../utils/workforceMergeRecovery');
 const crossAttendance=require('../utils/workforceCrossAttendance');
+const mergeLocation=require('../utils/workforceMergeLocation');
 const {workforceBlockDetails}=require('../utils/workforceBlockDetails');
 const HR_MERGE_ADMIN_EMAIL='hr@apricitydigital.in';
 const HR_HARD_DELETE_ADMIN_EMAIL='hr@humanmatrix.co.in';
@@ -120,7 +121,7 @@ router.get('/',permission('view'),wrap(async(req,res)=>{
  await schema();
  const rows=await workforceBlockDetails(pool,await records(req));
  const issues=(await pool.query('SELECT * FROM workforce_review_issues ORDER BY updated_at DESC')).rows;
- const candidateRows=(!req.query.kind||req.query.kind==='all')?rows:await records({...req,query:{...req.query,kind:'all'}});
+ const candidateRows=await records({...req,query:{startDate:req.query.startDate,endDate:req.query.endDate}});
  const excluded=await exclusions(pool),index=reviewDuplicateCandidates(candidateRows);
  const duplicates=row=>index(row).filter(other=>!excluded.has(pairKey(row,other)));
  const q=String(req.query.search || '').trim().toLowerCase();
@@ -155,11 +156,11 @@ const nonDuplicateOnly=(req,res,next)=>req.reviewCanManageNonDuplicates ? next()
 const hardDeleteOnly=(req,res,next)=>req.reviewCanHardDelete ? next() : res.status(403).json({message:'Workforce hard delete permission required.'});
 const mergeOnly=(req,res,next)=>req.reviewCanMerge ? next() : res.status(403).json({message:'Workforce merge permission required.'});
 router.get('/:kind/:id/duplicates',permission('view'),wrap(async(req,res)=>{
- const row=await employee(req),rows=await records({...req,query:{...req.query,kind:'all'}});
+ const row=await employee(req),rows=await records({...req,query:{startDate:req.query.startDate,endDate:req.query.endDate}});
  const excluded=await exclusions(pool);
  const candidates=reviewDuplicateCandidates(rows)(row).filter(other=>!excluded.has(pairKey(row,other)));
  const enriched=await require('../utils/workforceMergeDetails').mergeDetails(pool,[row,...candidates]);
- res.json({employee:enriched[0],candidates:enriched.slice(1).map(other=>({...other,match_signals:other.kind!==row.kind?['Same Aadhaar across Regular and Self Attendance']:matchingSignals(row,other)}))});
+ res.json({filters:await locationFilters(req),employee:enriched[0],candidates:enriched.slice(1).map(other=>({...other,match_signals:other.kind!==row.kind?['Same Aadhaar across Regular and Self Attendance']:matchingSignals(row,other)}))});
 }));
 router.post('/:kind/:id/non-duplicate',nonDuplicateOnly,wrap(async(req,res)=>{
  const target=await employee(req);
@@ -223,6 +224,7 @@ router.post('/:kind/:id/keep-separate',mergeOnly,wrap(async(req,res)=>{
  }catch(error){await client.query('ROLLBACK');if(['40001','40P01','23505'].includes(error.code))fail('Employee codes changed. Refresh and try again.',409);throw error;}finally{client.release();}
 }));
 async function prepareMerge(req,client) {
+ const location=await mergeLocation.resolveLocation(client,req.body.finalLocation,req.reviewOwner?null:getPermissionCityFilter(req,'dashboard','write'));
  if(req.body.sources!==undefined){
   const sources=req.body.sources;
   if(!Array.isArray(sources)||!sources.length||sources.length>20||sources.some(s=>!s||!['regular','self_attendance'].includes(s.kind)||typeof s.id!=='string')||new Set(sources.map(s=>s.kind+':'+s.id)).size!==sources.length||req.body.sourceIds!==undefined)fail('Select between 1 and 20 different source accounts.');
@@ -231,11 +233,11 @@ async function prepareMerge(req,client) {
    if(source.kind===target.kind)fail('Use same-type merge for accounts already in the selected system.');
    const row=await employee({...req,params:source},client);
    if(!target.aadhaar_number || target.aadhaar_number!==row.aadhaar_number)fail('Transferring systems requires the same verified Aadhaar on both accounts.',409);
-   if(target.city_id==null || target.site_id==null || String(target.city_id)!==String(row.city_id)||String(target.site_id)!==String(row.site_id))fail('Both accounts must have the same city and assigned site before transferring attendance.',409);
+   if(!location && (target.city_id==null || target.site_id==null || String(target.city_id)!==String(row.city_id)||String(target.site_id)!==String(row.site_id)))fail('Select a final city and site to transfer accounts with different postings.',409);
    if(excluded.has(pairKey(target,row)))fail('These accounts were marked as different people.',409);
    selected.push(row);
   }
-  return crossAttendance.planTransfer(client,target,selected,req.body.attendanceResolutions);
+  return mergeLocation.attachLocation(await crossAttendance.planTransfer(client,target,selected,req.body.attendanceResolutions,location),location);
  }
  const ids=req.body.sourceIds;
  if(!Array.isArray(ids) || !ids.length || ids.length>20 || !ids.every(id=>typeof id==='string' && id!==req.params.id) || new Set(ids).size!==ids.length) fail('Select between 1 and 20 different duplicate IDs.');
@@ -249,7 +251,7 @@ async function prepareMerge(req,client) {
   if(!matchingSignals(target,source).length) fail('Each duplicate must match the main employee by Aadhaar, name or mobile.');
  }
  assertSameAadhaar(selected);
- return mergePlan(client,target.kind,target.id,[...ids].sort(),{weeklyOffSourceId:req.body.weeklyOffSourceId,attendanceResolutions:req.body.attendanceResolutions});
+ return mergeLocation.attachLocation(await mergePlan(client,target.kind,target.id,[...ids].sort(),{weeklyOffSourceId:req.body.weeklyOffSourceId,attendanceResolutions:req.body.attendanceResolutions,finalLocation:location}),location);
 }
 router.post('/:kind/:id/merge-preview',mergeOnly,wrap(async(req,res)=>{
  await schema();await ensureMergeSchema();const client=await pool.connect();
@@ -261,7 +263,7 @@ router.post('/:kind/:id/merge-preview',mergeOnly,wrap(async(req,res)=>{
   await recovery.assertRecoveryReady(client,plan);
   await (plan.crossAttendance?crossAttendance.validateTransfer:validateMove)(client,plan);
   await client.query('ROLLBACK');
-  res.json({targetId:plan.targetId,sourceIds:plan.sourceIds,crossAttendance:!!plan.crossAttendance,login:plan.login,attendance:plan.attendance?.summary,weeklyOff:plan.weeklyOff?{selectedId:plan.weeklyOff.selectedId,days:plan.weeklyOff.days}:null,restoreWindowHours:48,affected:plan.affected.map(({table,column,count})=>({table,column,count})),fingerprint:plan.fingerprint});
+  res.json({finalLocation:plan.finalLocation,targetId:plan.targetId,sourceIds:plan.sourceIds,crossAttendance:!!plan.crossAttendance,login:plan.login,attendance:plan.attendance?.summary,weeklyOff:plan.weeklyOff?{selectedId:plan.weeklyOff.selectedId,days:plan.weeklyOff.days}:null,restoreWindowHours:48,affected:plan.affected.map(({table,column,count})=>({table,column,count})),fingerprint:plan.fingerprint});
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }));
 router.post('/:kind/:id/merge',mergeOnly,wrap(async(req,res)=>{
@@ -278,6 +280,7 @@ router.post('/:kind/:id/merge',mergeOnly,wrap(async(req,res)=>{
   if(!plan.crossAttendance)await assertAliasTriggers(client,plan);
   await recovery.assertRecoveryReady(client,plan);await (plan.crossAttendance?crossAttendance.validateTransfer:validateMove)(client,plan);
   const audit=await recovery.beginRecovery(client,plan,req.reviewActor.user_id,reason);
+  await mergeLocation.applyLocation(client,plan);
   if(plan.crossAttendance){
    await crossAttendance.applyTransfer(client,plan,audit);
    await client.query('COMMIT');

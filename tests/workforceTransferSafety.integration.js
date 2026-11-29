@@ -6,6 +6,46 @@ const {PGlite}=reqBackend('@electric-sql/pglite');
 const {normalizeReport}=reqBackend('./utils/combinedAttendance');
 const pro='e0000000-0000-4000-8000-000000000001',manager='e0000000-0000-4000-8000-000000000009';
 const evidence=[];
+test('same-system different-city merge uses selected posting and preserves historical attendance sites',async()=>{
+ const f=await fixture();try{
+  await f.db.exec("INSERT INTO cities VALUES(2,'Other');INSERT INTO zones VALUES(2,2,'Other');INSERT INTO wards VALUES(20,2,200,'Other'); INSERT INTO employee VALUES(102,'Synthetic Transfer Employee','TEST102','9000000101',20,'face','face',false,false,'123456789012'); INSERT INTO attendance(emp_id,date,ward_id,punch_in_time) VALUES(102,'2026-11-23',20,'2026-11-23 09:00');");
+  const body={sourceIds:['102'],finalLocation:{cityId:1,siteId:10}};
+  const result=await f.transfer({kind:'regular',id:'101',body});assert.ok(result.mergeId);
+  assert.equal((await f.db.query('SELECT ward_id FROM employee WHERE emp_id=101')).rows[0].ward_id,10);
+  const row=(await f.db.query('SELECT emp_id,ward_id FROM attendance')).rows[0];assert.equal(row.emp_id,101);assert.equal(row.ward_id,20);
+ }finally{await f.db.close();}
+});
+test('final posting permits different cities, enforces access and reverts profile geography exactly',async()=>{
+ const f=await fixture();try{
+  await f.db.exec("INSERT INTO cities VALUES(2,'Other city'); INSERT INTO zones VALUES(2,2,'Other zone'); INSERT INTO wards VALUES(20,2,200,'Other site');");
+  await f.db.query('UPDATE self_attendance_employees SET city_id=2,zone_id=2,ward_id=200,kothi_id=20 WHERE id=$1',[pro]);
+  await f.db.exec("INSERT INTO attendance(emp_id,date,ward_id,punch_in_time) VALUES(101,'2026-11-24',10,'2026-11-24 09:00');");
+  const before=(await f.db.query('SELECT to_jsonb(t) AS row FROM self_attendance_employees t WHERE id=$1',[pro])).rows[0].row;
+  const body={sources:[{kind:'regular',id:'101'}],finalLocation:{cityId:2,siteId:20}};
+  assert.equal((await f.call('/:kind/:id/merge-preview',{user:2,body})).code,403,'HR cannot choose a city outside write access');
+  assert.equal((await f.call('/:kind/:id/merge-preview',{body:{...body,finalLocation:{cityId:1,siteId:20}}})).code,400,'site must belong to final city');
+  body.finalLocation={cityId:1,siteId:10};
+  const result=await f.transfer({body});
+  assert.equal((await f.db.query('SELECT city_id FROM self_attendance_employees WHERE id=$1',[pro])).rows[0].city_id,1);
+  const row=(await f.db.query('SELECT * FROM self_attendance_records')).rows[0];
+  assert.equal(row.kothi_id,10,'known historical physical site is preserved');
+  assert.equal(row.city_id,1,'known historical city is preserved');
+  const undo=await f.call('/merges/:mergeId/revert-preview',{mergeId:String(result.mergeId)});assert.equal(undo.code,200,JSON.stringify(undo.data));
+  const restored=await f.call('/merges/:mergeId/revert',{mergeId:String(result.mergeId),body:{confirmation:pro,reason:'Restore final posting',fingerprint:undo.data.fingerprint}});
+  assert.equal(restored.code,200,JSON.stringify(restored.data));
+  assert.deepEqual((await f.db.query('SELECT to_jsonb(t) AS row FROM self_attendance_employees t WHERE id=$1',[pro])).rows[0].row,before);
+ }finally{await f.db.close();}
+});
+test('confirmed missing physical site transfers without rewriting original evidence',async()=>{
+ const f=await fixture();try{
+  await f.db.query("INSERT INTO self_attendance_records(self_attendance_id,date,punch_in,ward_id,zone_id,city_id) VALUES($1,'2026-11-24','2026-11-24T04:00:00Z',100,1,1)",[pro]);
+  const body={sources:[{kind:'self_attendance',id:pro}],finalLocation:{cityId:1,siteId:10,confirmMissingHistory:true}};
+  const r=await f.transfer({kind:'regular',id:'101',body});assert.ok(r.mergeId);
+  const row=(await f.db.query('SELECT * FROM attendance')).rows[0];assert.equal(row.ward_id,10);
+  assert.equal(row.transfer_original.record.kothi_id,null);assert.equal(row.transfer_original.reviewed_site.site_id,10);
+  assert.equal((await f.db.query("SELECT to_char(punch_in_time,'HH24:MI') AS clock FROM attendance")).rows[0].clock,'09:30');
+ }finally{await f.db.close();}
+});
 function record(name,details){evidence.push({name,...details});}
 async function fixture(){
  const db=new PGlite(),routes=[],middleware=[];
