@@ -6,6 +6,7 @@ const { ensureSelfAttendanceGeofenceSchema } = require("../utils/selfAttendanceG
 const { ensureSelfAttendanceLeaveSchema } = require("../utils/selfAttendanceLeaveSchema");
 const {
   getSelfAttendanceFeatureSettings,
+  getSelfAttendanceGeofencePolicy,
   setSelfAttendanceGeofenceEnforcement,
 } = require("../utils/selfAttendanceFeatureSettings");
 const { sendPushToSelfAttendances } = require("../utils/selfAttendancePushService");
@@ -237,9 +238,6 @@ const getMyGeofenceStatus = async (req, res) => {
 
   try {
     await ensureSelfAttendanceGeofenceSchema();
-    const featureSettings = await getSelfAttendanceFeatureSettings();
-    const geofenceEnforcementEnabled =
-      featureSettings?.geofence_enforcement_enabled === true;
 
     const [profile, activeGeofence, pendingRequest] = await Promise.all([
       getSelfAttendanceScope(selfAttendanceId),
@@ -251,10 +249,12 @@ const getMyGeofenceStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: "Self Attendance profile not found." });
     }
 
+    const policy=await getSelfAttendanceGeofencePolicy(selfAttendanceId);
     return res.json({
       success: true,
       data: {
-        geofence_enforcement_enabled: geofenceEnforcementEnabled,
+        ...policy,
+        geofence_enforcement_enabled: policy?.geofence_enforcement_enabled===true,
         ...buildStatusPayload({ activeGeofences: activeGeofence, pendingRequest, latitude, longitude }),
         self_attendance_scope: {
           city_id: profile.city_id || null,
@@ -401,7 +401,8 @@ const validateSelfAttendanceGeofenceAccess = async ({
   clientRef = pool,
 }) => {
   await ensureSelfAttendanceGeofenceSchema();
-  const featureSettings = await getSelfAttendanceFeatureSettings(clientRef);
+  const featureSettings = await getSelfAttendanceGeofencePolicy(selfAttendanceId,clientRef);
+  if(!featureSettings)return {allowed:false,code:'SELF_ATTENDANCE_GEOFENCE_PROFILE_UNAVAILABLE',message:'Active Self Attendance profile not found.'};
 
   if (featureSettings?.geofence_enforcement_enabled !== true) {
     return {
@@ -409,7 +410,8 @@ const validateSelfAttendanceGeofenceAccess = async ({
       bypassed: true,
       geofence_enforcement_enabled: false,
       code: "SELF_ATTENDANCE_GEOFENCE_DISABLED",
-      message: "Self Attendance geo-fencing is currently disabled by admin.",
+      site_id:featureSettings.site_id,site_policy:featureSettings.site_policy,policy_source:featureSettings.policy_source,
+      message: "Geofencing is optional for your assigned site.",
     };
   }
 

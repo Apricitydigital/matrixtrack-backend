@@ -1,3 +1,4 @@
+const fs=require('fs'),path=require('path');
 const pool = require("../config/db");
 
 let ensurePromise = null;
@@ -8,6 +9,7 @@ const ensureSelfAttendanceFeatureSettingsSchema = async () => {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-feature-settings'))");
         await client.query(`
           CREATE TABLE IF NOT EXISTS self_attendance_feature_settings (
             id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -21,6 +23,7 @@ const ensureSelfAttendanceFeatureSettingsSchema = async () => {
           VALUES (1, FALSE)
           ON CONFLICT (id) DO NOTHING
         `);
+        await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_site_geofence_policies.sql'),'utf8'));
         await client.query("COMMIT");
       } catch (error) {
         await client.query("ROLLBACK");
@@ -77,7 +80,18 @@ const setSelfAttendanceGeofenceEnforcement = async ({
   return rows[0];
 };
 
+const getSelfAttendanceGeofencePolicy=async(selfAttendanceId,clientRef=pool)=>{
+ await ensureSelfAttendanceFeatureSettingsSchema();
+ const row=(await clientRef.query(`SELECT p.kothi_id AS site_id,COALESCE(s.policy,'default') AS site_policy,
+  CASE s.policy WHEN 'required' THEN TRUE WHEN 'optional' THEN FALSE ELSE COALESCE(g.geofence_enforcement_enabled,FALSE) END AS geofence_enforcement_enabled,
+  CASE WHEN s.site_id IS NULL THEN 'global' ELSE 'site' END AS policy_source
+  FROM self_attendance_employees p LEFT JOIN self_attendance_geofence_site_policies s ON s.site_id=p.kothi_id
+  LEFT JOIN self_attendance_feature_settings g ON g.id=1 WHERE p.id=$1 AND p.is_active=TRUE`,[selfAttendanceId])).rows[0];
+ return row||null;
+};
+
 module.exports = {
+  getSelfAttendanceGeofencePolicy,
   ensureSelfAttendanceFeatureSettingsSchema,
   getSelfAttendanceFeatureSettings,
   setSelfAttendanceGeofenceEnforcement,

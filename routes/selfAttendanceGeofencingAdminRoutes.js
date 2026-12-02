@@ -29,21 +29,10 @@ const isAllowedSuperAdminEmail = (value) => {
 const requireSelfAttendanceGeofenceToggleOwner = async (req, res, next) => {
   try {
     const userId = req.user?.user_id || req.user?.id || req.user?.userId;
-    const tokenEmail = req.user?.email;
-    let email = tokenEmail;
-
-    if (!email && userId) {
-      const pool = require("../config/db");
-      const userResult = await pool.query(
-        "SELECT email FROM users WHERE user_id = $1 LIMIT 1",
-        [userId]
-      );
-      email = userResult.rows[0]?.email || "";
-    }
-
-    if (isAllowedSuperAdminEmail(email)) {
-      return next();
-    }
+    const pool = require('../config/db');
+    const user=(await pool.query('SELECT email,role,is_deleted,permissions FROM users WHERE user_id=$1 LIMIT 1',[userId])).rows[0];
+    const permissions=typeof user?.permissions==='string'?JSON.parse(user.permissions):user?.permissions;
+    if(user?.role==='admin'&&!user.is_deleted&&permissions?.is_active!==false&&isAllowedSuperAdminEmail(user.email))return next();
 
     return res.status(403).json({
       success: false,
@@ -56,6 +45,8 @@ const requireSelfAttendanceGeofenceToggleOwner = async (req, res, next) => {
     });
   }
 };
+
+router.use('/self-attendance-geofencing/site-policies',authenticate,requireSelfAttendanceGeofenceToggleOwner,attachCityScope,require('./selfAttendanceSiteGeofencePolicies'));
 
 router.get(
   "/self-attendance-geofencing/settings",

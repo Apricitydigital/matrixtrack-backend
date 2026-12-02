@@ -15,7 +15,7 @@ async function fixture(run){const db=new PGlite();let enabled=true;const forbidd
    '../config/db':pool,'../utils/logger':{info(){},warn(){},error:forbidden},'../utils/selfAttendanceAccess':{buildVisibilityScope:forbidden},
    '../utils/geofencing':geofencing,'../utils/selfAttendanceGeofenceSchema':{ensureSelfAttendanceGeofenceSchema:async()=>{}},
    '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
-   '../utils/selfAttendanceFeatureSettings':{getSelfAttendanceFeatureSettings:async()=>({geofence_enforcement_enabled:enabled}),setSelfAttendanceGeofenceEnforcement:forbidden},
+   '../utils/selfAttendanceFeatureSettings':{getSelfAttendanceFeatureSettings:async()=>({geofence_enforcement_enabled:enabled}),getSelfAttendanceGeofencePolicy:async()=>({geofence_enforcement_enabled:enabled}),setSelfAttendanceGeofenceEnforcement:forbidden},
    '../utils/selfAttendancePushService':{sendPushToSelfAttendances:forbidden},'../utils/smsNotifier':{sendSms:forbidden},
   });
   const validate=(latitude,longitude)=>api.validateSelfAttendanceGeofenceAccess({selfAttendanceId:person,latitude,longitude,clientRef:pool});

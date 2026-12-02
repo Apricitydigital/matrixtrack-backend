@@ -26,9 +26,10 @@ async function main() {
       CREATE TABLE sectors(sector_id SERIAL PRIMARY KEY,zone_id INT);
       CREATE TABLE wards(ward_id SERIAL PRIMARY KEY,ward_name TEXT,zone_id INT,sector_id INT);
       CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,emp_code TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,is_active BOOLEAN DEFAULT TRUE);
-      CREATE TABLE self_attendance_records(id SERIAL PRIMARY KEY,self_attendance_id UUID,date DATE,punch_in TIMESTAMPTZ,punch_out TIMESTAMPTZ);
+      CREATE TABLE self_attendance_records(id SERIAL PRIMARY KEY,self_attendance_id UUID,date DATE,punch_in TIMESTAMPTZ,punch_out TIMESTAMPTZ,attempted_punch_in TIMESTAMPTZ);
       CREATE TABLE self_attendance_leave_requests(id SERIAL PRIMARY KEY,self_attendance_id UUID,requested_date DATE,status TEXT,leave_type TEXT DEFAULT 'PAID');
       CREATE TABLE self_attendance_holidays(id SERIAL PRIMARY KEY,holiday_date DATE,city_id INT,zone_id INT,ward_id INT,kothi_id INT);
+      CREATE TABLE self_attendance_notifications(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),self_attendance_id UUID,type TEXT,title TEXT,message TEXT,metadata JSONB,created_at TIMESTAMPTZ DEFAULT NOW(),is_read BOOLEAN DEFAULT FALSE);
       CREATE TABLE self_attendance_week_off(id UUID DEFAULT gen_random_uuid() PRIMARY KEY,self_attendance_id UUID UNIQUE REFERENCES self_attendance_employees,week_off_days INT[] DEFAULT '{}',created_by INT,updated_by INT,updated_at TIMESTAMPTZ DEFAULT NOW());
       INSERT INTO self_attendance_employees(id,full_name,emp_code,city_id,kothi_id) VALUES
       ('00000000-0000-4000-8000-000000000001','Employee','E1',1,1),
@@ -54,6 +55,8 @@ async function main() {
     await client.query(`INSERT INTO self_attendance_designation_assignments(self_attendance_id,designation_id)
       SELECT '00000000-0000-4000-8000-000000000002',designation_id FROM designation WHERE designation_name IN ('HO Coordinator','Head of Department')`);
     assert.equal((await client.query('SELECT COUNT(*)::int AS n FROM self_attendance_designation_assignments')).rows[0].n,2);
+    const adjustments=fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_weekly_off_adjustments.sql'),'utf8');
+    await client.query(adjustments);await client.query(adjustments);
     await require('../tests/selfAttendanceWeeklyOffRoutes.integration')(client);
     await require('../tests/selfAttendanceWeeklyOffReports.integration')(client);
     console.log('PASS: migration idempotence, multiple designations, dated history, coordinator audit and overlap-safe paid days.');

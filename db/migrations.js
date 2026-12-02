@@ -277,6 +277,7 @@ async function runMigrations() {
     // The legacy weekly-off migration recreates its function on every boot.
     // Reapply the recovery guard in the same transaction, after that definition.
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261022_merge_weeklyoff_recovery.sql'), 'utf8'));
+    await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261202_weekly_off_adjustments.sql'), 'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261023_non_duplicate_pairs.sql'), 'utf8'));
     client.setStep('self_attendance punch-cutoff schema');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-punch-cutoff-schema'))");
@@ -293,6 +294,8 @@ async function runMigrations() {
     await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261026_supervisor_attendance.sql'),'utf8'));
     // New employee references need redirects and recovery journaling too. Run
     // after all table additions, inside the same deployment transaction.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-feature-settings'))");
+    await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261202_site_geofence_policies.sql'),'utf8'));
     client.setStep('refresh workforce merge dependency triggers');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('matrixtrack-workforce-schema'))");
     if((await client.query("SELECT to_regclass('workforce_merge_audit') IS NOT NULL AND to_regclass('workforce_employee_aliases') IS NOT NULL AS ready")).rows[0]?.ready)

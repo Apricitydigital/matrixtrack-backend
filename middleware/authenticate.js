@@ -13,7 +13,7 @@ const authenticate = (req, res, next) => {
 
   try {
     // Verify token
-    const secretKey = process.env.JWT_SECRET || "ankit"; // Use env variable in production
+    const secretKey = process.env.JWT_SECRET || "MATRIXTRACK"; // Use env variable in production
     const decoded = jwt.verify(token.replace("Bearer ", ""), secretKey);
 
     // Attach user info to request object

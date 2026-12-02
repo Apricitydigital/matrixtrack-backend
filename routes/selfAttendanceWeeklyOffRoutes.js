@@ -7,6 +7,8 @@ const selfAttendanceAuth = require('../middleware/selfAttendanceAuth');
 const { attachCityScope } = require('../middleware/cityScope');
 const { authorize } = require('../middleware/permissionMiddleware');
 const { DAYS, DESIGNATIONS, todayIST, parseDay, validateEffectiveDate } = require('../utils/selfAttendanceWeeklyOff');
+const {sendPushToSelfAttendances}=require('../utils/selfAttendancePushService');
+const pushNotices=async rows=>{if(rows.length)try{await sendPushToSelfAttendances(rows);}catch(e){console.warn('[WeekOff push]',e.message);}};
 const admin = express.Router();
 const app = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
@@ -63,13 +65,14 @@ app.use(selfAttendanceAuth);
 app.use(async (req,res,next) => { try {
   const {rows} = await pool.query(`SELECT d.designation_name FROM self_attendance_designation_assignments a JOIN designation d ON d.designation_id=a.designation_id WHERE a.self_attendance_id=$1`,[req.self_attendance.self_attendance_id]);
   req.weeklyRoles = rows.map(r=>r.designation_name);
-  req.weeklyCanWrite = req.weeklyRoles.includes('HO Coordinator');
+  req.weeklyCanWrite = req.weeklyRoles.includes('Project Head / Site Head') || req.weeklyRoles.includes('Project Manager');
+  req.weeklyHo = req.weeklyRoles.includes('HO Coordinator');
   req.weeklyHod = req.weeklyRoles.includes('Head of Department');
   next();
 } catch(e) { next(e); } });
-app.get('/capabilities', (req,res) => res.json({success:true,designations:req.weeklyRoles,can_manage:req.weeklyCanWrite,can_view:req.weeklyCanWrite || req.weeklyHod}));
-app.use((req,res,next) => req.weeklyCanWrite || req.weeklyHod ? next() : res.status(403).json({success:false,message:'HO Coordinator or Head of Department designation required.'}));
-const requireWriter = (req,res,next) => req.weeklyCanWrite ? next() : res.status(403).json({success:false,message:'HO Coordinator designation required to change weekly offs.'});
+app.get('/capabilities', (req,res) => res.json({success:true,designations:req.weeklyRoles,can_manage:req.weeklyCanWrite,can_review:req.weeklyHo,can_view:req.weeklyCanWrite || req.weeklyHo || req.weeklyHod}));
+app.use((req,res,next) => req.weeklyCanWrite || req.weeklyHo || req.weeklyHod ? next() : res.status(403).json({success:false,message:'Assigned weekly-off responsibility required.'}));
+const requireWriter = (req,res,next) => req.weeklyCanWrite ? next() : res.status(403).json({success:false,message:'Project Head designation required to set weekly offs.'});
 async function employees(req, client=pool, lock=false) {
   const site = req.query.site_id;
   if (site && (!/^\d+$/.test(String(site)) || Number(site)<1)) fail('Invalid site.');
@@ -79,7 +82,9 @@ async function employees(req, client=pool, lock=false) {
   }
   const {rows} = await client.query(`SELECT p.id,p.full_name,p.emp_code,p.kothi_id,w.ward_name AS site_name,c.city_name,z.zone_name,
     EXISTS(SELECT 1 FROM self_attendance_site_access a WHERE a.self_attendance_id=$1 AND a.kothi_id=p.kothi_id) AS can_manage,
-    self_attendance_week_off_days_at(p.id,$3::date) AS week_off_days,
+    self_attendance_regular_week_off_days_at(p.id,$3::date) AS week_off_days,
+    EXISTS(SELECT 1 FROM self_attendance_week_off_setups s WHERE s.self_attendance_id=p.id) AS initial_setup_done,
+    self_attendance_is_week_off(p.id,$3::date) AS off_today,
     (SELECT COUNT(*)::int FROM self_attendance_week_off_versions v WHERE v.self_attendance_id=p.id AND v.source<>'legacy') AS update_count
     FROM self_attendance_employees p LEFT JOIN wards w ON w.ward_id=p.kothi_id LEFT JOIN cities c ON c.city_id=p.city_id LEFT JOIN zones z ON z.zone_id=p.zone_id
     WHERE p.is_active=TRUE AND EXISTS (SELECT 1 FROM self_attendance_site_access a WHERE a.self_attendance_id=$1 AND a.kothi_id=p.kothi_id)
@@ -98,11 +103,10 @@ app.get('/sites',route(async(req,res)=>{
 app.get('/employees',route(async(req,res)=>res.json({success:true,data:await employees(req)})));
 app.get('/dashboard',route(async(req,res)=>{
   const rows=await employees(req);
-  const today=new Date(`${todayIST()}T00:00:00Z`).getUTCDay();
   const coordinators=await pool.query(`SELECT v.actor_self_attendance_id AS id,a.full_name,COUNT(*)::int AS update_count FROM self_attendance_week_off_versions v
-    JOIN self_attendance_employees a ON a.id=v.actor_self_attendance_id WHERE v.self_attendance_id=ANY($1::uuid[]) AND v.source='coordinator'
+    JOIN self_attendance_employees a ON a.id=v.actor_self_attendance_id WHERE v.self_attendance_id=ANY($1::uuid[]) AND v.source IN ('coordinator','project_head')
     GROUP BY v.actor_self_attendance_id,a.full_name ORDER BY update_count DESC,a.full_name`,[rows.map(p=>p.id)]);
-  res.json({success:true,data:{employee_count:rows.length,today_weekly_off:rows.filter(p=>p.week_off_days.includes(today)).length,
+  res.json({success:true,data:{employee_count:rows.length,today_weekly_off:rows.filter(p=>p.off_today).length,
     by_day:DAYS.map((day,i)=>({day,count:rows.filter(p=>p.week_off_days.includes(i)).length})),
     total_updates:rows.reduce((sum,p)=>sum+p.update_count,0),coordinators:coordinators.rows}});
 }));
@@ -117,7 +121,7 @@ app.get('/history',route(async(req,res)=>{
   res.json({success:true,data:rows});
 }));
 app.get('/template',route(async(req,res)=>{
-  const rows=await employees(req);
+  const rows=(await employees(req)).filter(p=>!req.weeklyCanWrite || !p.initial_setup_done);
   const workbook=new ExcelJS.Workbook();
   const sheet=workbook.addWorksheet('Weekly Off');
   sheet.columns=[{header:'Employee Name',key:'name',width:30},{header:'Employee ID',key:'id',width:40},{header:'Assigned Site',key:'site',width:35},{header:'Weekly-Off Day',key:'day',width:20}];
@@ -135,11 +139,12 @@ async function save(req, changes) {
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-weekly-off-writes'))");
     // Lock the coordinator row as assignment updates lock the same row.
     const actor=await client.query('SELECT id FROM self_attendance_employees WHERE id=$1 AND is_active=TRUE FOR UPDATE',[req.self_attendance.self_attendance_id]);
     if(!actor.rows.length) fail('Self Attendance account is inactive.',403);
-    const roles=await client.query(`SELECT 1 FROM self_attendance_designation_assignments a JOIN designation d ON d.designation_id=a.designation_id WHERE a.self_attendance_id=$1 AND d.designation_name='HO Coordinator'`,[req.self_attendance.self_attendance_id]);
-    if(!roles.rows.length) fail('HO Coordinator designation no longer assigned.',403);
+    const roles=await client.query(`SELECT 1 FROM self_attendance_designation_assignments a JOIN designation d ON d.designation_id=a.designation_id WHERE a.self_attendance_id=$1 AND d.designation_name IN ('Project Head / Site Head','Project Manager')`,[req.self_attendance.self_attendance_id]);
+    if(!roles.rows.length) fail('Project Head designation no longer assigned.',403);
     // Every designation is restricted to its explicitly assigned sites.
     const allowed=await employees(req,client,true);
     const identities=new Map();
@@ -154,6 +159,7 @@ async function save(req, changes) {
         const matches=identities.get(identifier) || [];
         if(matches.length!==1) fail('Employee ID is unknown, ambiguous, inactive or outside assigned sites.');
         const person=matches[0];
+        if(person.initial_setup_done) fail('Initial setup is complete. Submit a dated one-time adjustment for HO approval.');
         if(seen.has(person.id)) fail('Duplicate employee row.');
         if(row.assigned_site !== undefined && String(row.assigned_site).trim() !== String(person.site_name || '').trim()) fail('Assigned Site does not match this employee.');
         const day=parseDay(row.week_off_day);
@@ -161,10 +167,16 @@ async function save(req, changes) {
       } catch(e) {errors.push({row:i+2,employee_id:row.employee_id,message:e.message});}
     }
     if(errors.length) throw Object.assign(new Error('Upload rejected. Correct the listed rows; no weekly offs were changed.'),{status:400,errors});
+    await client.query("SELECT set_config('matrixtrack.weekly_off_source','project_head',true)");
     for(const {person,day} of parsed) {
-      await client.query(`INSERT INTO self_attendance_week_off(self_attendance_id,week_off_days,effective_from,updated_by_self_attendance,updated_at)
-        VALUES($1,$2,$3,$4,NOW()) ON CONFLICT(self_attendance_id) DO UPDATE SET week_off_days=EXCLUDED.week_off_days,effective_from=EXCLUDED.effective_from,
-        updated_by_self_attendance=EXCLUDED.updated_by_self_attendance,updated_by=NULL,updated_at=NOW()`,[person.id,[day],effective,req.self_attendance.self_attendance_id]);
+      if((await client.query(`SELECT 1 FROM self_attendance_week_off_adjustments WHERE self_attendance_id=$1 AND status IN ('pending','approved') AND GREATEST(original_date,replacement_date)>=$2::date LIMIT 1`,[person.id,effective])).rows.length) fail('An adjustment overlaps this setup.',409);
+      await client.query('INSERT INTO self_attendance_week_off_setups(self_attendance_id,actor_id,effective_from) VALUES($1,$2,$3)',[person.id,req.self_attendance.self_attendance_id,effective]);
+      const values=[person.id,[day],effective,req.self_attendance.self_attendance_id];
+      // Avoid firing both INSERT and UPDATE history triggers on a legacy row.
+      const updated=await client.query(`UPDATE self_attendance_week_off SET week_off_days=$2,effective_from=$3,
+        updated_by_self_attendance=$4,updated_by=NULL,updated_at=NOW() WHERE self_attendance_id=$1 RETURNING self_attendance_id`,values);
+      if(!updated.rows.length) await client.query(`INSERT INTO self_attendance_week_off(self_attendance_id,week_off_days,effective_from,updated_by_self_attendance,updated_at)
+        VALUES($1,$2,$3,$4,NOW())`,values);
     }
     await client.query('COMMIT');return {updated:parsed.length,effective_from:effective};
   } catch(e) {await client.query('ROLLBACK');throw e;} finally {client.release();}
@@ -181,6 +193,86 @@ app.post('/upload',requireWriter,upload.single('file'),route(async(req,res)=>{
   const rows=[];
   sheet.eachRow((row,i)=>{if(i>1 && row.values.some(v=>v!==null && v!==undefined && String(v).trim())) rows.push({employee_id:row.getCell(2).text,assigned_site:row.getCell(3).text,week_off_day:row.getCell(4).text});});
   res.json({success:true,...await save(req,rows)});
+}));
+
+app.get('/adjustments',route(async(req,res)=>{
+  const ids=(await employees(req)).map(p=>p.id);
+  const {rows}=await pool.query(`SELECT a.*,a.original_date::text,a.replacement_date::text,p.full_name,p.emp_code,
+    requester.full_name AS requester_name,reviewer.full_name AS reviewer_name
+    FROM self_attendance_week_off_adjustments a JOIN self_attendance_employees p ON p.id=a.self_attendance_id
+    JOIN self_attendance_employees requester ON requester.id=a.requested_by
+    LEFT JOIN self_attendance_employees reviewer ON reviewer.id=a.reviewed_by
+    WHERE a.self_attendance_id=ANY($1::uuid[]) ORDER BY a.created_at DESC LIMIT 500`,[ids]);
+  const actor=req.self_attendance.self_attendance_id;
+  res.json({success:true,data:rows.map(a=>({...a,can_review:!!req.weeklyHo && a.status==='pending' && a.requested_by!==actor && a.self_attendance_id!==actor}))});
+}));
+
+async function adjustmentTransaction(req,work) {
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-weekly-off-writes'))");
+    const actor=req.self_attendance.self_attendance_id;
+    if(!(await client.query('SELECT id FROM self_attendance_employees WHERE id=$1 AND is_active=TRUE FOR UPDATE',[actor])).rows.length) fail('Inactive account.',403);
+    const result=await work(client,actor);
+    await client.query('COMMIT');return result;
+  } catch(e) {await client.query('ROLLBACK');throw e;} finally {client.release();}
+}
+async function validateAdjustment(client,person,original,replacement,exclude=null) {
+  if(typeof original!=='string' || typeof replacement!=='string') fail('Choose both adjustment dates.');
+  validateEffectiveDate(original);validateEffectiveDate(replacement);
+  if(original===replacement) fail('Choose two different dates.');
+  const dates=[original,replacement];
+  const schedule=(await client.query(`SELECT self_attendance_is_week_off($1,$2::date) AS original_off,self_attendance_is_week_off($1,$3::date) AS replacement_off`,[person,original,replacement])).rows[0];
+  if(!schedule.original_off || schedule.replacement_off) fail('Choose an existing off date and a replacement working date.',409);
+  if((await client.query(`SELECT 1 FROM self_attendance_week_off_adjustments WHERE self_attendance_id=$1
+    AND status IN ('pending','approved') AND ($3::uuid IS NULL OR id<>$3)
+    AND (original_date=ANY($2::date[]) OR replacement_date=ANY($2::date[])) LIMIT 1`,[person,dates,exclude])).rows.length) fail('An adjustment already uses one of these dates.',409);
+  if((await client.query(`SELECT 1 FROM self_attendance_leave_requests WHERE self_attendance_id=$1 AND requested_date=ANY($2::date[]) AND status IN ('pending','approved') LIMIT 1`,[person,dates])).rows.length) fail('A pending or approved leave overlaps these dates.',409);
+  // Working the original off is the reason for the swap. Keep those punches.
+  if((await client.query(`SELECT 1 FROM self_attendance_records WHERE self_attendance_id=$1 AND date=$2::date AND (punch_in IS NOT NULL OR attempted_punch_in IS NOT NULL) LIMIT 1`,[person,replacement])).rows.length) fail('Attendance already exists on the replacement off date.',409);
+  if((await client.query(`SELECT 1 FROM self_attendance_holidays h JOIN self_attendance_employees p ON p.id=$1
+    WHERE h.holiday_date=$2::date AND h.city_id=p.city_id AND (h.zone_id IS NULL OR h.zone_id=p.zone_id)
+    AND (h.ward_id IS NULL OR h.ward_id=p.ward_id) AND (h.kothi_id IS NULL OR h.kothi_id=p.kothi_id) LIMIT 1`,[person,replacement])).rows.length) fail('The replacement date is already a paid holiday.',409);
+}
+app.post('/adjustments',requireWriter,route(async(req,res)=>{
+  const {employee_id,original_date,replacement_date}=req.body,reason=String(req.body.reason||'').trim();
+  if(!reason || reason.length>2000) fail('Provide a reason under 2000 characters.');
+  const notices=[];
+  const data=await adjustmentTransaction(req,async(client,actor)=>{
+    if(!(await client.query(`SELECT 1 FROM self_attendance_designation_assignments a JOIN designation d ON d.designation_id=a.designation_id WHERE a.self_attendance_id=$1 AND d.designation_name IN ('Project Head / Site Head','Project Manager')`,[actor])).rows.length) fail('Project Head responsibility required.',403);
+    const person=(await employees(req,client,true)).find(p=>p.id===employee_id);
+    if(!person) fail('Employee outside assigned sites.',403);
+    if(!person.initial_setup_done) fail('Complete initial weekly-off setup first.',409);
+    await validateAdjustment(client,person.id,original_date,replacement_date);
+    const reviewers=(await client.query(`SELECT DISTINCT p.id FROM self_attendance_employees p
+      JOIN self_attendance_site_access s ON s.self_attendance_id=p.id
+      JOIN self_attendance_designation_assignments a ON a.self_attendance_id=p.id JOIN designation d ON d.designation_id=a.designation_id
+      WHERE p.is_active=TRUE AND s.kothi_id=$1 AND d.designation_name='HO Coordinator' AND p.id<>$2 AND p.id<>$3`,[person.kothi_id,actor,person.id])).rows;
+    if(!reviewers.length) fail('No independent HO Coordinator is assigned to this site.',409);
+    const row=(await client.query(`INSERT INTO self_attendance_week_off_adjustments(self_attendance_id,requested_by,original_date,replacement_date,reason) VALUES($1,$2,$3,$4,$5) RETURNING *`,[person.id,actor,original_date,replacement_date,reason])).rows[0];
+    for(const reviewer of reviewers) notices.push((await client.query(`INSERT INTO self_attendance_notifications(self_attendance_id,type,title,message,metadata) VALUES($1,'week-off-request','Week-off adjustment request',$2,$3) RETURNING *`,[reviewer.id,`${person.full_name}: ${original_date} to ${replacement_date}`,{kind:'week-off',request_id:row.id}])).rows[0]);
+    return row;
+  });
+  await pushNotices(notices);res.json({success:true,data});
+}));
+app.post('/adjustments/:id/review',route(async(req,res)=>{
+  const {decision}=req.body,note=String(req.body.note||'').trim();
+  if(!/^[0-9a-f-]{36}$/i.test(req.params.id) || !['approve','reject'].includes(decision) || note.length>2000 || (decision==='reject'&&!note)) fail('Choose approve/reject and provide a rejection reason.');
+  const notices=[];
+  const data=await adjustmentTransaction(req,async(client,actor)=>{
+    if(!(await client.query(`SELECT 1 FROM self_attendance_designation_assignments a JOIN designation d ON d.designation_id=a.designation_id WHERE a.self_attendance_id=$1 AND d.designation_name='HO Coordinator'`,[actor])).rows.length) fail('HO Coordinator responsibility required.',403);
+    const snapshot=(await client.query('SELECT self_attendance_id FROM self_attendance_week_off_adjustments WHERE id=$1',[req.params.id])).rows[0];
+    if(!snapshot || !(await employees(req,client,true)).some(p=>p.id===snapshot.self_attendance_id)) fail('Request outside assigned sites.',403);
+    const row=(await client.query('SELECT *,original_date::text,replacement_date::text FROM self_attendance_week_off_adjustments WHERE id=$1 FOR UPDATE',[req.params.id])).rows[0];
+    if(row.status!=='pending') fail('Request already reviewed.',409);
+    if(row.requested_by===actor || row.self_attendance_id===actor) fail('An independent HO Coordinator must review this request.',403);
+    if(decision==='approve') await validateAdjustment(client,row.self_attendance_id,row.original_date,row.replacement_date,row.id);
+    const result=(await client.query(`UPDATE self_attendance_week_off_adjustments SET status=$2,reviewed_by=$3,review_note=$4,reviewed_at=NOW() WHERE id=$1 RETURNING *`,[row.id,decision==='approve'?'approved':'rejected',actor,note||null])).rows[0];
+    for(const recipient of new Set([row.requested_by,row.self_attendance_id])) notices.push((await client.query(`INSERT INTO self_attendance_notifications(self_attendance_id,type,title,message,metadata) VALUES($1,'week-off-review','Week-off adjustment reviewed',$2,$3) RETURNING *`,[recipient,`${row.original_date} to ${row.replacement_date}: ${result.status}`,{kind:'week-off',request_id:row.id}])).rows[0]);
+    return result;
+  });
+  await pushNotices(notices);res.json({success:true,data});
 }));
 app.use((error,req,res,next)=>{res.status(error instanceof multer.MulterError ? 400 : 500).json({success:false,message:error instanceof multer.MulterError ? 'Upload must be one file smaller than 5 MB.' : 'Unable to load weekly-off access.'});});
 module.exports={admin,app};

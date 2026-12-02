@@ -55,14 +55,24 @@ async function canReview(db,request,reviewer,caps){
 async function notices(db,request){
  const result=[];const name=(await db.query('SELECT full_name FROM self_attendance_employees WHERE id=$1',[request.self_attendance_id])).rows[0]?.full_name||'Employee';
  const chain=request.approval_chain||await resolve(db,request.self_attendance_id);const step=chain.steps[index(request)];
+ const dates=request.batch_id?(await db.query(`SELECT requested_date::text AS date,status,approval_stage FROM self_attendance_leave_requests WHERE batch_id=$1 AND self_attendance_id=$2 ORDER BY requested_date`,[request.batch_id,request.self_attendance_id])).rows:[];
+ const summary=dates.length?`${dates.length} dates: ${dates.filter(d=>d.status==='approved').length} approved, ${dates.filter(d=>d.status==='pending').length} pending, ${dates.filter(d=>d.status==='rejected').length} rejected.`:'';
+ const store=async(person,type,title,message,metadata)=>{
+  if(request.batch_id){
+   metadata={...metadata,batch_id:request.batch_id};
+   const existing=(await db.query(`SELECT id FROM self_attendance_notifications WHERE self_attendance_id=$1 AND type=$2 AND metadata->>'batch_id'=$3 AND metadata->>'stage'=$4 ORDER BY created_at DESC LIMIT 1`,[person,type,request.batch_id,metadata.stage])).rows[0];
+   if(existing)return (await db.query(`UPDATE self_attendance_notifications SET title=$2,message=$3,metadata=$4,is_read=FALSE WHERE id=$1 RETURNING *`,[existing.id,title,message,metadata])).rows[0];
+  }
+  return (await db.query(`INSERT INTO self_attendance_notifications(self_attendance_id,type,title,message,metadata) VALUES($1,$2,$3,$4,$5) RETURNING *`,[person,type,title,message,metadata])).rows[0];
+ };
  if(request.status==='pending')for(const p of step?.approvers||[]){
   if((p.kind==='self_attendance'&&p.id===request.self_attendance_id)||chain.steps.slice(0,index(request)).some(s=>s.decision?.actor&&key(s.decision.actor)===key(p)))continue;
-  const title='Leave request awaiting review',message=`${name} has requested leave for ${String(request.requested_date).slice(0,10)}.`,metadata={request_id:request.id,stage:request.approval_stage,kind:'team-leave'};
-  if(p.kind==='self_attendance')result.push((await db.query(`INSERT INTO self_attendance_notifications(self_attendance_id,type,title,message,metadata) VALUES($1,'leave-request',$2,$3,$4) RETURNING *`,[p.id,title,message,metadata])).rows[0]);
+  const title='Leave request awaiting review',message=dates.length?`${name}: ${summary}`:`${name} has requested leave for ${String(request.requested_date).slice(0,10)}.`,metadata={request_id:request.id,batch_id:request.batch_id,stage:request.approval_stage,kind:'team-leave'};
+  if(p.kind==='self_attendance')result.push(await store(p.id,'leave-request',title,message,metadata));
   else result.push({self_attendance_id:p.id,regular:true,title,message,metadata,type:'leave-request'});
  }
- const message=request.status==='pending'?`Leave request is awaiting ${step?.label||'approval'}.`:`Leave ${request.status}.`;
- result.push((await db.query(`INSERT INTO self_attendance_notifications(self_attendance_id,type,title,message,metadata) VALUES($1,'leave-review','Leave request update',$2,$3) RETURNING *`,[request.self_attendance_id,message,{request_id:request.id,stage:request.approval_stage,kind:'leave-review'}])).rows[0]);
+ const message=dates.length?summary:request.status==='pending'?`Leave request is awaiting ${step?.label||'approval'}.`:`Leave ${request.status}.`;
+ result.push(await store(request.self_attendance_id,'leave-review','Leave request update',message,{request_id:request.id,stage:'batch',kind:'leave-review'}));
  return result;
 }
 module.exports={actor,key,index,person,validateSteps,resolve,ready,canReview,notices,fail};

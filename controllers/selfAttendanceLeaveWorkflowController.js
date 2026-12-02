@@ -47,8 +47,9 @@ const requestLeave = endpoint(async (req,res)=>{
     WHERE self_attendance_id=$1 AND requested_date=$2 RETURNING *,requested_date::text AS requested_date`,values)).rows[0]:
     (await client.query(`INSERT INTO self_attendance_leave_requests(self_attendance_id,requested_date,leave_type,reason,status,approval_stage,approval_route,approval_chain,batch_id)
      VALUES($1,$2,$3,$4,'pending',$5,$6,$7::jsonb,$8) RETURNING *,requested_date::text AS requested_date`,values)).rows[0];
-   await audit(client,before,after,employee,reason);notices.push(...await notify(client,after));items.push(after);
+   await audit(client,before,after,employee,reason);items.push(after);
   }catch(e){if(e.status)e.message=`${date}: ${e.message}`;throw e;}
+  notices.push(...await notify(client,items[0]));
   return items;
  });
  await push(notices);
@@ -73,7 +74,16 @@ async function listRequests(req, res, team) {
   const status = String(req.query.status || '');
   if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail('Choose a valid month.');
   if (status && !['pending','approved','rejected'].includes(status)) fail('Choose a valid status.');
-  const { rows } = await pool.query(`SELECT l.*,l.requested_date::text AS requested_date,p.full_name,p.emp_code,w.ward_name AS site_name,
+  const grouped=team && req.query.grouped==='true';
+  const access=team ? `(l.approval_chain @> $4::jsonb OR ($5::boolean AND EXISTS(SELECT 1 FROM self_attendance_site_access s WHERE s.self_attendance_id=(CASE WHEN $5::boolean THEN $1::text::uuid END) AND s.kothi_id=p.kothi_id)))` : 'l.self_attendance_id=$1::uuid';
+  // Select complete, authorized batches; a date limit would split large requests.
+  const prefix=grouped ? `WITH eligible AS (
+    SELECT l.id,COALESCE(l.batch_id,l.id) AS group_id,l.status,l.requested_date,l.requested_at
+    FROM self_attendance_leave_requests l JOIN self_attendance_employees p ON p.id=l.self_attendance_id WHERE ${access}
+  ), selected AS (SELECT group_id FROM eligible
+    WHERE ($2::text='' OR to_char(requested_date,'YYYY-MM')=$2) AND ($3::text='' OR status=$3)
+    GROUP BY group_id ORDER BY MAX(requested_at) DESC,group_id LIMIT 100) ` : '';
+  const { rows } = await pool.query(`${prefix}SELECT l.*,l.requested_date::text AS requested_date,p.full_name,p.emp_code,w.ward_name AS site_name,
     pm.full_name AS pm_reviewer_name,ho.full_name AS ho_reviewer_name,hod.full_name AS hod_reviewer_name,
     COALESCE(hod.full_name,ho.full_name,pm.full_name,u.name) AS reviewed_by_name,
     COALESCE((SELECT json_agg(log ORDER BY log.created_at,log.id) FROM
@@ -84,11 +94,11 @@ async function listRequests(req, res, team) {
     FROM self_attendance_leave_requests l JOIN self_attendance_employees p ON p.id=l.self_attendance_id
     LEFT JOIN wards w ON w.ward_id=p.kothi_id LEFT JOIN self_attendance_employees pm ON pm.id=l.pm_reviewer_id
     LEFT JOIN self_attendance_employees ho ON ho.id=l.ho_reviewer_id LEFT JOIN self_attendance_employees hod ON hod.id=l.hod_reviewer_id LEFT JOIN users u ON u.user_id=l.reviewed_by
-    WHERE ${team ? `(l.approval_chain @> $4::jsonb OR ($5::boolean AND EXISTS(SELECT 1 FROM self_attendance_site_access s WHERE s.self_attendance_id=(CASE WHEN $5::boolean THEN $1::text::uuid END) AND s.kothi_id=p.kothi_id)))` : 'l.self_attendance_id=$1::uuid'}
-      AND ($2::text='' OR to_char(l.requested_date,'YYYY-MM')=$2) AND ($3::text='' OR l.status=$3)
-    ORDER BY l.requested_date DESC,l.requested_at DESC LIMIT 500`, team?[actor,month,status,JSON.stringify({steps:[{approvers:[{kind:reviewer.kind,id:actor}]}]}),!!caps.can_view]:[actor,month,status]);
+    WHERE ${access}
+      AND ${grouped ? 'COALESCE(l.batch_id,l.id) IN (SELECT group_id FROM selected)' : "($2::text='' OR to_char(l.requested_date,'YYYY-MM')=$2) AND ($3::text='' OR l.status=$3)"}
+    ORDER BY l.requested_date DESC,l.requested_at DESC ${grouped ? '' : 'LIMIT 500'}`, team?[actor,month,status,JSON.stringify({steps:[{approvers:[{kind:reviewer.kind,id:actor}]}]}),!!caps.can_view]:[actor,month,status]);
   const data=[];for(const row of rows)data.push({...row,can_review:!!team&&await hierarchy.canReview(pool,row,reviewer,caps)});
-  res.json({success:true,data,capabilities:{...caps,delegated:rows.some(r=>r.approval_chain?.steps?.some(s=>s.approvers.some(p=>hierarchy.key(p)===hierarchy.key(reviewer))))}});
+  res.json({success:true,data,group_limit:grouped?100:undefined,capabilities:{...caps,delegated:rows.some(r=>r.approval_chain?.steps?.some(s=>s.approvers.some(p=>hierarchy.key(p)===hierarchy.key(reviewer))))}});
 }
 const getMyLeaveRequests = endpoint((req,res) => listRequests(req,res,false));
 const getTeamRequests = endpoint((req,res) => listRequests(req,res,true));

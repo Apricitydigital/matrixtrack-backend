@@ -29,7 +29,7 @@ async function main() {
       CREATE TABLE self_attendance_leave_requests(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),self_attendance_id UUID,requested_date DATE,leave_type TEXT,reason TEXT,status TEXT DEFAULT 'pending',requested_at TIMESTAMPTZ DEFAULT NOW(),reviewed_by INT,reviewed_at TIMESTAMPTZ,review_note TEXT,UNIQUE(self_attendance_id,requested_date));
       CREATE TABLE self_attendance_leave_request_logs(id UUID DEFAULT gen_random_uuid(),request_id UUID,action TEXT,actor_type TEXT,actor_self_attendance_id UUID,actor_user_id INT,note TEXT,created_at TIMESTAMPTZ DEFAULT NOW());
       CREATE TABLE self_attendance_leave_allocations(self_attendance_id UUID,leave_type TEXT,period TEXT,allocated_count INT);
-      CREATE TABLE self_attendance_notifications(id UUID DEFAULT gen_random_uuid(),self_attendance_id UUID,type TEXT,title TEXT,message TEXT,metadata JSONB);
+      CREATE TABLE self_attendance_notifications(id UUID DEFAULT gen_random_uuid(),self_attendance_id UUID,type TEXT,title TEXT,message TEXT,metadata JSONB,created_at TIMESTAMPTZ DEFAULT NOW(),is_read BOOLEAN DEFAULT FALSE);
       CREATE FUNCTION self_attendance_is_week_off(UUID,DATE) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT EXTRACT(DOW FROM $2)=0 $$;
       CREATE FUNCTION self_attendance_week_off_days_at(UUID,DATE) RETURNS INT[] LANGUAGE SQL AS $$ SELECT ARRAY[0] $$;
       INSERT INTO wards VALUES(1,'Assigned'),(2,'Outside');
@@ -303,6 +303,25 @@ async function main() {
     assert.equal((await batch(['2027-10-01','2027-10-03'])).code,400);
     assert.deepEqual((await db.query('SELECT (SELECT COUNT(*) FROM self_attendance_notifications) notices,(SELECT COUNT(*) FROM self_attendance_leave_request_logs) logs')).rows[0],beforeAtomic,'failed batch rolls back notifications and audit too');
     console.log('PASS: changed A -> B hierarchy routes new requests to B; old pending snapshots stay pinned; first/final notification order, regular final approval, rejection/resubmission and custom HO mapping survive migration replay.');
+
+    await mapTo(id(1),[selfPerson(2),selfPerson(3)]);
+    const combined=await batch(['2027-11-01','2027-11-02','2027-11-03']);assert.equal(combined.code,200);
+    const batchId=combined.body.batch_id;
+    const batchNotices=()=>db.query(`SELECT * FROM self_attendance_notifications WHERE metadata->>'batch_id'=$1 AND type='leave-request'`,[batchId]);
+    assert.equal((await batchNotices()).rows.filter(n=>n.self_attendance_id===id(2)).length,1,'one combined notification instead of one per date');
+    assert.equal((await review(combined.body.data[0].id,2)).code,200);
+    assert.equal((await review(combined.body.data[0].id,3)).body.data.status,'approved');
+    assert.equal((await review(combined.body.data[1].id,2,'reject')).body.data.status,'rejected');
+    const grouped=await call('getTeamRequests',2,{query:{grouped:'true',status:'pending',month:'2027-11'}});
+    assert.equal(grouped.code,200);
+    const complete=grouped.body.data.filter(r=>r.batch_id===batchId);
+    assert.equal(complete.length,3,'pending inbox includes all authorized sibling dates');
+    assert.deepEqual(Array.from(complete,r=>r.status).sort(),['approved','pending','rejected']);
+    assert.equal(complete.find(r=>r.status==='pending').can_review,true);
+    assert.ok(complete.filter(r=>r.status!=='pending').every(r=>!r.can_review));
+    assert.equal((await call('getTeamRequests',5,{query:{grouped:'true',status:'pending'}})).body.data.some(r=>r.batch_id===batchId),false,'grouped inbox cannot expose another site');
+    assert.equal((await call('getTeamRequests',null,{...asRegular,query:{grouped:'true',status:'pending'}})).body.data.some(r=>r.batch_id===batchId),false,'delegated inbox cannot expose an unrelated batch');
+    console.log('PASS: combined notifications, grouped pending inbox with Approved/Pending/Rejected dates, per-date permissions and site/delegated isolation.');
 
     assert.equal((await submit('2027-10-04',5,'UNPAID')).code,409,'incomplete default hierarchy blocks submission instead of routing to an arbitrary reviewer');
     await db.query('UPDATE self_attendance_employees SET is_active=FALSE WHERE id=$1',[id(3)]);

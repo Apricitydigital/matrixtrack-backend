@@ -16,6 +16,8 @@ The additive migration `20261015_self_attendance_leave_workflow.sql` is applied 
 
 API: existing self_attendance leave request/list/balance endpoints use the new workflow. Balance optionally takes `date=YYYY-MM-DD`. Team reviewers use `GET /api/self-attendance/leave/team-requests?status=pending&month=YYYY-MM` (month optional; latest 500) and `POST /api/self-attendance/leave/team-requests/:id/review` with `{decision:"allow"|"reject",note:"..."}`.
 
+The mobile inbox now requests `grouped=true`: it selects the latest 100 authorized batch groups matching the month/status filter and returns every authorized date in those groups, including dates with other statuses. This avoids splitting a batch at the legacy 500-date limit. Legacy unbatched requests remain single-date groups, and older API consumers retain their existing response behavior. Open one combined card to approve/reject individual dates on the same page; untouched dates remain pending, with Approved/Pending/Rejected counts and the existing per-date hierarchy/history. Bulk submission creates one combined notification per reviewer, rather than one per date. Later first-stage decisions update the same batch notification for the final reviewer. Push delivery remains device/provider dependent. Deploy the backend before the updated app.
+
 Local verification: `node tests/selfAttendanceLeaveWorkflow.integration.js` uses isolated PGlite and no live connections. Run the punch-cutoff and team-attendance integration suites plus weekly-off verification with `--local-pg` for regression coverage.
 # Delegated leave allocation
 

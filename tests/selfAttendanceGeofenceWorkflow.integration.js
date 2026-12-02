@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {PGlite}=require('@electric-sql/pglite');
 const person='b0000000-0000-4000-8000-000000000001';
-function load(relative,deps){const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..',relative),'utf8'),{module,process:{env:{}},console,require:name=>{assert.ok(name in deps,name);return deps[name];}});return module.exports;}
+function load(relative,deps){const module={exports:{}};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..',relative),'utf8'),{module,__dirname:path.dirname(path.resolve(__dirname,'..',relative)),process:{env:{}},console,require:name=>{assert.ok(name in deps,name);return deps[name];}});return module.exports;}
 test('NULL-Sector geofence request, scoped approval, radius, rejection and deletion preserve physical Ward and attendance isolation',async()=>{
  const db=new PGlite();let pushCalls=0,smsCalls=0;try{
  await db.exec(`CREATE TABLE cities(city_id INT PRIMARY KEY);INSERT INTO cities VALUES(1),(2);
@@ -14,16 +14,19 @@ test('NULL-Sector geofence request, scoped approval, radius, rejection and delet
  const client={release(){},query:async(sql,params=[])=>{
   if(/CREATE EXTENSION IF NOT EXISTS pgcrypto/.test(sql))return {rows:[],rowCount:0};
   assert.ok(!/\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:attendance|self_attendance_records)\b/i.test(sql),'Geofence workflow must not change punches');
-  const result=await db.query(sql,params);return {...result,rowCount:result.affectedRows??result.rows.length};
+  const result=params.length?await db.query(sql,params):(await db.exec(sql)).at(-1)||{rows:[]};return {...result,rowCount:result.affectedRows??result.rows.length};
  }};
  const pool={query:client.query,connect:async()=>client};
  const schema=load('utils/selfAttendanceGeofenceSchema.js',{'../config/db':pool});
  const visibility=require('../utils/selfAttendanceAccess');
+ const settings=load('utils/selfAttendanceFeatureSettings.js',{'../config/db':pool,fs,path});
+ await settings.setSelfAttendanceGeofenceEnforcement({enabled:true,updatedBy:1});
+ await db.query("INSERT INTO self_attendance_geofence_site_policies(site_id,policy,updated_by) VALUES(1001,'optional',1)");
  const api=load('controllers/selfAttendanceGeofenceController.js',{
   '../config/db':pool,'../utils/logger':{info(){},warn(){},error(){}},'../utils/selfAttendanceAccess':visibility,
   '../utils/geofencing':load('utils/geofencing.js',{'../config/db':pool}),
   '../utils/selfAttendanceGeofenceSchema':schema,'../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
-  '../utils/selfAttendanceFeatureSettings':{getSelfAttendanceFeatureSettings:async()=>({geofence_enforcement_enabled:true})},
+  '../utils/selfAttendanceFeatureSettings':settings,
   '../utils/selfAttendancePushService':{sendPushToSelfAttendances:async()=>{pushCalls++;}},'../utils/smsNotifier':{sendSms:async()=>{smsCalls++;}},
  });
  const run=async(method,request)=>{const res={code:200,status(code){this.code=code;return this;},json(body){this.body=body;return this;}};await api[method](request,res);return res;};
@@ -37,6 +40,8 @@ test('NULL-Sector geofence request, scoped approval, radius, rejection and delet
  assert.equal((await run('reviewSelfAttendanceGeofenceRequest',admin(id,{status:'approved',radius_meters:150}))).code,200);
  assert.equal((await run('reviewSelfAttendanceGeofenceRequest',admin(id,{status:'approved'}))).code,400,'Review cannot be repeated');
  const validate=(lat,lng)=>api.validateSelfAttendanceGeofenceAccess({selfAttendanceId:person,latitude:lat,longitude:lng,clientRef:pool});
+ assert.equal((await validate(23,76)).allowed,true,'OFF site still accepted and approved requests before rollout');
+ await db.query("UPDATE self_attendance_geofence_site_policies SET policy='required' WHERE site_id=1001");
  assert.equal((await validate(22.7,75.8)).allowed,true);assert.equal((await validate(22.7015,75.8)).allowed,false);
  assert.equal((await run('updateSelfAttendanceGeofenceRadius',admin(id,{radius_meters:250}))).code,200);
  assert.equal((await validate(22.7015,75.8)).allowed,true);assert.equal((await submit()).code,409,'Already approved nearby point is protected');

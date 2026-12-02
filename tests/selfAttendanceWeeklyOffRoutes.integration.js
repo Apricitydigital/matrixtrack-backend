@@ -26,6 +26,7 @@ module.exports = async function verifyRoutes(client) {
     '../middleware/authMiddleware': noop, '../middleware/selfAttendanceAuth': noop,
     '../middleware/cityScope': { attachCityScope: noop }, '../middleware/permissionMiddleware': { authorize: () => noop },
     '../utils/selfAttendanceWeeklyOff': require('../utils/selfAttendanceWeeklyOff'),
+    '../utils/selfAttendancePushService':{sendPushToSelfAttendances:async()=>{}},
   };
   const moduleRef = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../routes/selfAttendanceWeeklyOffRoutes.js'),'utf8'), { require: name => dependencies[name],module:moduleRef,console,Set,Array,Number,String,Date,Promise,Object,Buffer });
@@ -37,9 +38,10 @@ module.exports = async function verifyRoutes(client) {
     UPDATE self_attendance_employees SET zone_id=1 WHERE city_id=1;
     INSERT INTO self_attendance_employees(id,full_name,emp_code,city_id,zone_id,kothi_id) VALUES('00000000-0000-4000-8000-000000000003','Outside','E3',2,2,2),('00000000-0000-4000-8000-000000000004','Unassigned','E4',2,2,3);
     INSERT INTO self_attendance_site_access(self_attendance_id,kothi_id) VALUES('${coordinator}',1);`);
+  await client.query(`INSERT INTO self_attendance_designation_assignments(self_attendance_id,designation_id) SELECT $1,designation_id FROM designation WHERE designation_name='Project Head / Site Head'`,[coordinator]);
   const run = async (method,url,options={}) => {
     const route=routers[1].routes.find(r=>r.method===method && r.url===url);
-    const req={ self_attendance:{self_attendance_id:coordinator},weeklyCanWrite:true,weeklyHod:false,query:{},body:{},...options };
+    const req={ self_attendance:{self_attendance_id:coordinator},weeklyCanWrite:true,weeklyHod:false,query:{},body:{},params:{},...options };
     let res={ code:200,status(code){this.code=code;return this;},json(body){this.body=body;return this;},setHeader(){},end(){} };
     if (url === '/template') {
       const stream = new PassThrough();
@@ -48,7 +50,7 @@ module.exports = async function verifyRoutes(client) {
       res = Object.assign(stream, res);
       res.templateChunks = chunks;
     }
-    if(method==='put' || method==='post') {
+    if((method==='put' || method==='post') && url!=='/adjustments/:id/review') {
       let passed=false;route.handlers[0](req,res,()=>{passed=true;});
       if(!passed) return res;
     }
@@ -89,9 +91,11 @@ module.exports = async function verifyRoutes(client) {
   result=await run('put','/employees',{body:{rows:[{employee_id:'E1',week_off_day:'Friday'}]}});assert.equal(result.code,200);
   assert.deepEqual((await client.query('SELECT self_attendance_week_off_days_at($1,$2::date) AS days',[employee,todayIST()])).rows[0].days,[5]);
   const book=new ExcelJS.Workbook();const sheet=book.addWorksheet('Weekly Off');
-  sheet.addRow(['Employee Name','Employee ID','Assigned Site','Weekly-Off Day']);sheet.addRow(['Employee','E1','Site A','Saturday']);
+  sheet.addRow(['Employee Name','Employee ID','Assigned Site','Weekly-Off Day']);sheet.addRow(['Coordinator','C1','Site A','Saturday']);
   result=await run('post','/upload',{file:{originalname:'template.xlsx',buffer:await book.xlsx.writeBuffer()}});assert.equal(result.code,200);
-  assert.deepEqual((await client.query('SELECT self_attendance_week_off_days_at($1,$2::date) AS days',[employee,todayIST()])).rows[0].days,[6]);
+  assert.deepEqual((await client.query('SELECT self_attendance_week_off_days_at($1,$2::date) AS days',[coordinator,todayIST()])).rows[0].days,[6]);
+  result=await run('put','/employees',{body:{rows:[{employee_id:employee,week_off_day:'Saturday'}]}});assert.equal(result.code,400,'second repeating edit is blocked');
+  result=await run('post','/upload',{file:{originalname:'template.xlsx',buffer:await book.xlsx.writeBuffer()}});assert.equal(result.code,400,'Excel cannot bypass initial setup restriction');
   sheet.getCell('C2').value='Site B';
   result=await run('post','/upload',{file:{originalname:'template.xlsx',buffer:await book.xlsx.writeBuffer()}});assert.equal(result.code,400,'wrong site rejected');
   await client.query(`INSERT INTO self_attendance_week_off(self_attendance_id,week_off_days,effective_from,updated_by_self_attendance) VALUES('00000000-0000-4000-8000-000000000003',ARRAY[4],$1,$2)`,[todayIST(),coordinator]);
@@ -118,5 +122,40 @@ module.exports = async function verifyRoutes(client) {
   }
   result=await assign({all:false,ids:[1]},{designation_ids:designationIds,site_ids:[1]});assert.equal(result.code,403,'partial-city admins cannot remove assignments in another city');
   result=await assign({all:true},{designation_ids:[999],site_ids:[1]});assert.equal(result.code,400);
+  const reviewer='00000000-0000-4000-8000-000000000003';
+  await client.query(`INSERT INTO self_attendance_designation_assignments(self_attendance_id,designation_id) SELECT $1,designation_id FROM designation WHERE designation_name='HO Coordinator';`,[reviewer]);
+  await client.query('INSERT INTO self_attendance_site_access(self_attendance_id,kothi_id) VALUES($1,1)',[reviewer]);
+  const day=new Date(`${todayIST()}T12:00:00Z`);day.setUTCDate(day.getUTCDate()+14);
+  while(day.getUTCDay()!==5)day.setUTCDate(day.getUTCDate()+1);
+  const original=day.toISOString().slice(0,10);day.setUTCDate(day.getUTCDate()+1);
+  const replacement=day.toISOString().slice(0,10);day.setUTCDate(day.getUTCDate()+6);
+  const nextRegular=day.toISOString().slice(0,10);
+  const payload={employee_id:employee,original_date:original,replacement_date:replacement,reason:'Site coverage'};
+  assert.equal((await run('post','/adjustments',{body:{...payload,original_date:undefined}})).code,400,'both dates are required');
+  assert.equal((await run('post','/adjustments',{body:{...payload,replacement_date:nextRegular}})).code,409,'replacement cannot already be an off');
+  result=await run('post','/adjustments',{body:payload});assert.equal(result.code,200);const adjustment=result.body.data.id;
+  assert.equal((await client.query('SELECT self_attendance_is_week_off($1,$2::date) AS off',[employee,original])).rows[0].off,true,'pending leaves regular off intact');
+  assert.equal((await run('post','/adjustments',{body:payload})).code,409,'duplicate date reservations blocked');
+  const decide=(decision='approve',extra={})=>run('post','/adjustments/:id/review',{self_attendance:{self_attendance_id:reviewer},params:{id:adjustment},body:{decision,note:'Reviewed'},...extra});
+  assert.equal((await decide('approve',{self_attendance:{self_attendance_id:coordinator}})).code,403,'dual-role requester cannot self approve');
+  await client.query('DELETE FROM self_attendance_site_access WHERE self_attendance_id=$1',[reviewer]);
+  assert.equal((await decide()).code,403,'revoked site access is enforced');
+  await client.query('INSERT INTO self_attendance_site_access(self_attendance_id,kothi_id) VALUES($1,1)',[reviewer]);
+  await client.query('INSERT INTO self_attendance_records(self_attendance_id,date,punch_in) VALUES($1,$2,$3)',[employee,original,`${original}T09:00:00+05:30`]);
+  assert.equal((await decide()).code,200);assert.equal((await decide()).code,409,'review is single-use');
+  const resolved=(await client.query(`SELECT d::text,self_attendance_is_week_off($1,d) AS off,self_attendance_is_paid_day($1,d) AS paid FROM UNNEST($2::date[]) d`,[employee,[original,replacement,nextRegular]])).rows;
+  assert.deepEqual(resolved.map(d=>d.off),[false,true,true],'only selected occurrence moves; next regular day remains off');
+  assert.deepEqual(resolved.map(d=>d.paid),[true,true,true],'worked original date remains paid and replacement receives its off credit');
+  assert.equal((await client.query('SELECT COUNT(*)::int AS n FROM self_attendance_records WHERE self_attendance_id=$1 AND date=$2 AND punch_in IS NOT NULL',[employee,original])).rows[0].n,1,'original work punches are preserved');
+  result=await run('get','/adjustments',{weeklyHo:true,self_attendance:{self_attendance_id:reviewer}});
+  assert.equal(result.body.data[0].status,'approved');assert.equal(result.body.data[0].reviewer_name,'Outside');
+  day.setUTCDate(day.getUTCDate()+7);const original2=day.toISOString().slice(0,10);day.setUTCDate(day.getUTCDate()+1);const replacement2=day.toISOString().slice(0,10);
+  result=await run('post','/adjustments',{body:{...payload,original_date:original2,replacement_date:replacement2}});assert.equal(result.code,200);
+  const second=result.body.data.id;
+  const reviewSecond=body=>run('post','/adjustments/:id/review',{self_attendance:{self_attendance_id:reviewer},params:{id:second},body});
+  assert.equal((await reviewSecond({decision:'reject'})).code,400);
+  assert.equal((await reviewSecond({decision:'reject',note:'Coverage available'})).code,200);
+  assert.equal((await client.query('SELECT self_attendance_is_week_off($1,$2::date) AS off',[employee,original2])).rows[0].off,true,'rejection preserves regular off');
+  console.log('PASS: first setup only, upload bypass blocked, pending/approved/rejected swaps, independent HO/site access, repeat review denial and dated payable-day restoration.');
   console.log('PASS: site scope, Head of Department read access, dual-role write restrictions, atomic batches, duplicates, effective dates, Excel upload and coordinator counts.');
 };
