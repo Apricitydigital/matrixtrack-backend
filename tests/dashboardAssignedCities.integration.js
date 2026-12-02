@@ -6,7 +6,7 @@ test('all assigned cities cover summary, sites, charts and details without inclu
  for(const method of ['get','post'])router[method]=(url,...handlers)=>routes.push({method,url,handler:handlers.at(-1)});
  const noop=(req,res,next)=>next();
  const deps={express:{Router:()=>router},'../../config/db':{query:(sql,params)=>db.query(sql,params)},
-  '../../middleware/authMiddleware':noop,'../../middleware/permissionMiddleware':{authorize:()=>noop},
+  '../../middleware/authMiddleware':noop,'../../middleware/permissionMiddleware':{authorize:()=>noop,getPermissionCityFilter:req=>req.permissionCityIds??(req.cityScope.all?null:req.cityScope.ids)},
   '../../middleware/cityScope':{attachCityScope:noop,requireCityScope:()=>noop},'../../middleware/zoneScope':{attachZoneScope:noop},'../../middleware/kothiScope':{attachKothiScope:noop},
   '../../utils/faceImage':{buildPublicFaceUrl:()=>null},'../../utils/backblaze':{isBackblazeUrl:()=>false},
   '../../utils/selfAttendance':{ensureSelfAttendanceSupport:async()=>{}},'../../utils/userKothiAccess':{fetchUserKothiAccess:async()=>({ids:[10]})},fs:{appendFileSync(){}}};
@@ -47,5 +47,7 @@ test('all assigned cities cover summary, sites, charts and details without inclu
   const single=await call('post','/summary',{body:{city_id:2,startDate:'2026-12-02',endDate:'2026-12-02'}});assert.equal(single.body.data.totalEmployees,1);
   const empty=await call('post','/summary',{cityScope:{all:false,ids:[]}});assert.equal(empty.body.data.totalEmployees,0);
   const all=await call('post','/summary',{cityScope:{all:true,ids:[]}});assert.equal(all.body.data.totalEmployees,3);
+  const moduleScoped=await call('post','/summary',{cityScope:{all:true,ids:[]},permissionCityIds:[2]});assert.equal(moduleScoped.body.data.totalEmployees,1,'dashboard module city grant also restricts the combined view');
+  const moduleDenied=await call('post','/attendance-trend',{cityScope:{all:true,ids:[]},permissionCityIds:[2],body:{city_id:1,startDate:'2026-12-02',endDate:'2026-12-02'}});assert.equal(moduleDenied.code,403);
  }finally{await db.close();}
 });

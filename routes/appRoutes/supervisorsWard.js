@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const pool = require("../../config/db");
 const authenticate = require("../../middleware/authMiddleware");
-const { authorize } = require("../../middleware/permissionMiddleware");
+const { authorize, getPermissionCityFilter } = require("../../middleware/permissionMiddleware");
 const { attachCityScope, requireCityScope } = require("../../middleware/cityScope");
 const { attachZoneScope } = require("../../middleware/zoneScope");
 const { attachKothiScope } = require("../../middleware/kothiScope");
@@ -99,9 +99,10 @@ const normalizeCityIdInput = (value) => {
   return { cityId: null, valid: false };
 };
 
-const dashboardCityIds = req => req.cityScope?.all ? null : (req.cityScope?.ids || []).map(Number).filter(Number.isFinite);
+const dashboardCityIds = req => getPermissionCityFilter(req,'dashboard','view');
 const enforceCityScope = (req, requestedCityId) => {
-  const scope = req.cityScope || { all: false, ids: [] };
+  const cityIds=dashboardCityIds(req);
+  const scope = {all:cityIds===null,ids:cityIds||[]};
   if (scope.all) {
     return { cityId: requestedCityId ?? null, allowed: true };
   }
