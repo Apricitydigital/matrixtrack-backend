@@ -20,6 +20,7 @@ test('version discovery remains accessible and iOS/browser clients are not block
  for(const h of [{},{'user-agent':'Mozilla/5.0 (Linux; Android 14)'},{'x-app-platform':'ios'}])assert.equal(request(h).passed,true);
  assert.equal(policy('android').minVersion,'1.0.23');assert.equal(policy('android').minVersionCode,71);assert.equal(policy('android').forceUpdate,true);assert.equal(policy('ios').forceUpdate,false);assert.equal(policy('web').forceUpdate,false);
  assert.equal(platformOf({headers:{'user-agent':'MatrixTrack/1 CFNetwork Darwin'}}),'ios');
+ assert.equal(policy('ios').latestVersion,'1.0.19');assert.equal(policy('ios').minVersion,'1.0.0');assert.equal(policy('ios').minVersionCode,null);
 });
 test('an operational rollback flag disables enforcement',()=>{
  const previous=process.env.ANDROID_FORCE_UPDATE;try{process.env.ANDROID_FORCE_UPDATE='false';assert.equal(request(headers('1.0.18','66')).passed,true);assert.equal(policy('android').forceUpdate,false);}finally{if(previous===undefined)delete process.env.ANDROID_FORCE_UPDATE;else process.env.ANDROID_FORCE_UPDATE=previous;}

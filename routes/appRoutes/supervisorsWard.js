@@ -99,6 +99,7 @@ const normalizeCityIdInput = (value) => {
   return { cityId: null, valid: false };
 };
 
+const dashboardCityIds = req => req.cityScope?.all ? null : (req.cityScope?.ids || []).map(Number).filter(Number.isFinite);
 const enforceCityScope = (req, requestedCityId) => {
   const scope = req.cityScope || { all: false, ids: [] };
   if (scope.all) {
@@ -111,11 +112,11 @@ const enforceCityScope = (req, requestedCityId) => {
 
   // If no explicit city scope, allow request to proceed with null city (will yield empty data downstream).
   if (!allowedCityIds.length) {
-    return { cityId: requestedCityId ?? null, allowed: true };
+    return { cityId: requestedCityId ?? null, allowed: requestedCityId == null };
   }
 
   if (requestedCityId === null || requestedCityId === undefined) {
-    return { cityId: allowedCityIds[0], allowed: true };
+    return { cityId: ['admin','super_admin','superadmin'].includes(req.user?.role) ? null : allowedCityIds[0], allowed: true };
   }
 
   const numeric = Number(requestedCityId);
@@ -334,7 +335,7 @@ const fetchSupervisorSummary = async (
   endDate,
   options = {}
 ) => {
-  let { zoneIds = [], kothiIds = [] } = options;
+  let { zoneIds = [], kothiIds = [], cityIds = null } = options;
   let hasZoneFilter = Array.isArray(zoneIds) && zoneIds.length > 0;
   let hasKothiFilter = Array.isArray(kothiIds) && kothiIds.length > 0;
 
@@ -376,6 +377,7 @@ const fetchSupervisorSummary = async (
     baseFilters.push(`w.ward_id = ANY($${params.length}::int[])`);
   }
 
+  if(cityIds!==null){params.push(cityIds);baseFilters.push(`c.city_id = ANY($${params.length}::int[])`);}
   const startParam = params.length + 1;
   const endParam = params.length + 2;
   const yesterday = new Date(startDate);
@@ -530,7 +532,7 @@ const fetchSupervisorEmployees = async (
   endDate,
   options = {}
 ) => {
-  let { zoneIds = [], kothiIds = [], allowCityFallback = false } = options;
+  let { zoneIds = [], kothiIds = [], allowCityFallback = false, cityIds = null } = options;
   let hasZoneFilter = Array.isArray(zoneIds) && zoneIds.length > 0;
   let hasKothiFilter = Array.isArray(kothiIds) && kothiIds.length > 0;
 
@@ -573,6 +575,8 @@ const fetchSupervisorEmployees = async (
     : "";
   if (hasZoneFilter) params.push(zoneIds);
   if (hasKothiFilter) params.push(kothiIds);
+  if(cityIds!==null)params.push(cityIds);
+  const cityFilterSql=cityIds===null?'':`AND c.city_id = ANY($${params.length}::int[])`;
 
   const query = `
     WITH scoped_employees AS (
@@ -600,6 +604,7 @@ const fetchSupervisorEmployees = async (
       LEFT JOIN designation d ON e.designation_id = d.designation_id
       LEFT JOIN department dept ON d.department_id = dept.department_id
       WHERE ($4::int IS NULL OR c.city_id = $4::int)
+        ${cityFilterSql}
         AND ($1::int IS NULL OR $1::int IS NOT NULL)
         AND ($5::boolean IS NULL OR $5::boolean IS NOT NULL)
         ${zoneFilterSql}
@@ -758,7 +763,7 @@ const fetchCitySummary = async (
   endDate,
   options = {}
 ) => {
-  let { zoneIds = [], kothiIds = [], isAdmin = false } = options;
+  let { zoneIds = [], kothiIds = [], isAdmin = false, cityIds = null } = options;
   let hasZoneFilter = Array.isArray(zoneIds) && zoneIds.length > 0;
   let hasKothiFilter = Array.isArray(kothiIds) && kothiIds.length > 0;
 
@@ -798,6 +803,7 @@ const fetchCitySummary = async (
       JOIN zones z ON w.zone_id = z.zone_id
       JOIN cities c ON z.city_id = c.city_id
       WHERE ($4::int IS NULL OR c.city_id = $4::int)
+        ${cityIds===null?'':`AND c.city_id = ANY($${5+Number(hasZoneFilter)+Number(hasKothiFilter)}::int[])`}
         AND ($1::int IS NULL OR $1::int IS NOT NULL)
         ${hasZoneFilter ? "AND z.zone_id = ANY($5::int[])" : ""}
         ${hasKothiFilter ? `AND w.ward_id = ANY($${hasZoneFilter ? 6 : 5}::int[])` : ""}
@@ -839,6 +845,7 @@ const fetchCitySummary = async (
   const params = [userId ?? null, startDate, endDate, cityId ?? null];
   if (hasZoneFilter) params.push(zoneIds);
   if (hasKothiFilter) params.push(kothiIds);
+  if(cityIds!==null)params.push(cityIds);
 
   const result = await pool.query(query, params);
 
@@ -865,7 +872,7 @@ const fetchZoneSummary = async (
   endDate,
   options = {}
 ) => {
-  let { zoneIds = [], kothiIds = [], isAdmin = false } = options;
+  let { zoneIds = [], kothiIds = [], isAdmin = false, cityIds = null } = options;
   let hasZoneFilter = Array.isArray(zoneIds) && zoneIds.length > 0;
   let hasKothiFilter = Array.isArray(kothiIds) && kothiIds.length > 0;
 
@@ -880,6 +887,7 @@ const fetchZoneSummary = async (
       JOIN zones z ON w.zone_id = z.zone_id
       JOIN cities c ON z.city_id = c.city_id
       WHERE ($4::int IS NULL OR c.city_id = $4::int)
+        ${cityIds===null?'':`AND c.city_id = ANY($${5+Number(hasZoneFilter)+Number(hasKothiFilter)}::int[])`}
         AND ($1::int IS NULL OR $1::int IS NOT NULL)
         ${hasZoneFilter ? "AND z.zone_id = ANY($5::int[])" : ""}
         ${hasKothiFilter ? `AND w.ward_id = ANY($${hasZoneFilter ? 6 : 5}::int[])` : ""}
@@ -921,6 +929,7 @@ const fetchZoneSummary = async (
   const params = [userId ?? null, startDate, endDate, cityId ?? null];
   if (hasZoneFilter) params.push(zoneIds);
   if (hasKothiFilter) params.push(kothiIds);
+  if(cityIds!==null)params.push(cityIds);
 
   const result = await pool.query(query, params);
 
@@ -956,7 +965,7 @@ router.use(
 // Summary endpoint for mobile (GET with authentication)
 router.get("/summary", async (req, res) => {
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? null : requestingUser?.user_id;
 
   if (!isAdmin && !effectiveUserId) {
@@ -1026,7 +1035,7 @@ router.get("/summary", async (req, res) => {
       scopedCityId,
       startDate,
       endDate,
-      { allowCityFallback, zoneIds, kothiIds }
+      { allowCityFallback, zoneIds, kothiIds, cityIds:dashboardCityIds(req) }
     );
 
     res.json({ success: true, data: summary });
@@ -1040,7 +1049,7 @@ router.get("/summary", async (req, res) => {
 // GET endpoint for mobile app (uses JWT token)
 router.get("/", async (req, res) => {
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? null : requestingUser?.user_id;
 
   if (!isAdmin && !effectiveUserId) {
@@ -1078,7 +1087,7 @@ router.get("/", async (req, res) => {
       scopedCityId,
       startDate,
       endDate,
-      { allowCityFallback, zoneIds: allowedZoneIds, kothiIds: allowedKothiIds }
+      { allowCityFallback, zoneIds: allowedZoneIds, kothiIds: allowedKothiIds, cityIds:dashboardCityIds(req) }
     );
 
     res.json({ success: true, data: response });
@@ -1093,7 +1102,7 @@ router.get("/", async (req, res) => {
 router.get("/kothi-list", async (req, res) => {
   console.log("KOTHI LIST API HIT");
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? null : requestingUser?.user_id;
 
   if (!isAdmin && !effectiveUserId) {
@@ -1122,15 +1131,13 @@ router.get("/kothi-list", async (req, res) => {
   console.log("Allowed Zone IDs:", allowedZoneIds);
   console.log("Allowed Kothi IDs:", allowedKothiIds);
   console.log("======================================");
-  const zoneFilter =
-    allowedZoneIds.length > 0 ? "AND z.zone_id = ANY($2::int[])" : "";
-  const kothiFilter =
-    allowedKothiIds.length > 0 ? "AND w.ward_id = ANY($3::int[])" : "";
-
   try {
     const params = [scopedCityId ?? null];
-    if (allowedZoneIds.length > 0) params.push(allowedZoneIds);
-    if (allowedKothiIds.length > 0) params.push(allowedKothiIds);
+    let zoneFilter='',kothiFilter='',cityFilter='';
+    if(allowedZoneIds.length){params.push(allowedZoneIds);zoneFilter=`AND z.zone_id = ANY($${params.length}::int[])`;}
+    if(allowedKothiIds.length){params.push(allowedKothiIds);kothiFilter=`AND w.ward_id = ANY($${params.length}::int[])`;}
+    const cityIds=dashboardCityIds(req);
+    if(cityIds!==null){params.push(cityIds);cityFilter=`AND c.city_id = ANY($${params.length}::int[])`;}
 
     const { rows } = await pool.query(
       `
@@ -1147,6 +1154,7 @@ router.get("/kothi-list", async (req, res) => {
         WHERE ($1::int IS NULL OR c.city_id = $1::int)
           ${zoneFilter}
           ${kothiFilter}
+          ${cityFilter}
         ORDER BY w.ward_name ASC
       `,
       params
@@ -1175,7 +1183,7 @@ router.post("/city-summary", async (req, res) => {
   }
 
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? userId : requestingUser?.user_id;
   if (!isAdmin && !effectiveUserId) {
     return res.status(400).json({ error: "User ID is required" });
@@ -1225,7 +1233,7 @@ router.post("/city-summary", async (req, res) => {
       scopedCityId,
       startDate,
       endDate,
-      { zoneIds, kothiIds, isAdmin }
+      { zoneIds, kothiIds, isAdmin, cityIds:dashboardCityIds(req) }
     );
 
     res.json({ success: true, data: summary });
@@ -1247,7 +1255,7 @@ router.post("/zone-summary", async (req, res) => {
   if (!cityValid) return res.status(400).json({ error: "Invalid city ID" });
 
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? userId : requestingUser?.user_id;
   if (!isAdmin && !effectiveUserId)
     return res.status(400).json({ error: "User ID is required" });
@@ -1290,7 +1298,7 @@ router.post("/zone-summary", async (req, res) => {
       scopedCityId,
       startDate,
       endDate,
-      { zoneIds, kothiIds, isAdmin }
+      { zoneIds, kothiIds, isAdmin, cityIds:dashboardCityIds(req) }
     );
     res.json({ success: true, data: summary });
   } catch (error) {
@@ -1316,7 +1324,7 @@ router.post("/summary", async (req, res) => {
   }
 
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? userId : requestingUser?.user_id;
   if (!isAdmin && !effectiveUserId) {
     return res.status(400).json({ error: "User ID is required" });
@@ -1378,7 +1386,7 @@ router.post("/summary", async (req, res) => {
       scopedCityId,
       startDate,
       endDate,
-      { allowCityFallback, zoneIds, kothiIds }
+      { allowCityFallback, zoneIds, kothiIds, cityIds:dashboardCityIds(req) }
     );
 
     res.json({ success: true, data: summary });
@@ -1404,7 +1412,7 @@ router.post("/", async (req, res) => {
   }
 
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const effectiveUserId = isAdmin ? userId : requestingUser?.user_id;
   if (!isAdmin && !effectiveUserId) {
     return res.status(400).json({ error: "User ID is required" });
@@ -1460,7 +1468,7 @@ router.post("/", async (req, res) => {
       scopedCityId,
       startDate,
       endDate,
-      { allowCityFallback, zoneIds, kothiIds }
+      { allowCityFallback, zoneIds, kothiIds, cityIds:dashboardCityIds(req) }
     );
 
     res.json({ success: true, data: response });
@@ -1474,7 +1482,7 @@ router.post("/", async (req, res) => {
 // ── Top Performing Supervisors ─────────────────────────────────────────────
 router.post("/top-supervisors", async (req, res) => {
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const { city_id, startDate: startDateRaw, endDate: endDateRaw } = req.body;
   const { cityId, valid: cityValid } = normalizeCityIdInput(city_id);
 
@@ -1482,10 +1490,14 @@ router.post("/top-supervisors", async (req, res) => {
     return res.status(400).json({ error: "Invalid city ID" });
   }
 
-  const { cityId: scopedCityId } = enforceCityScope(req, cityId ?? null);
+  const { cityId: scopedCityId, allowed } = enforceCityScope(req, cityId ?? null);
+  if(!allowed)return res.status(403).json({error:"Forbidden: city not permitted for dashboard"});
   const { startDate, endDate } = resolveDateRange(startDateRaw, endDateRaw);
 
   const params = [startDate, endDate, scopedCityId ?? null];
+  const cityIds=dashboardCityIds(req);
+  if(cityIds!==null)params.push(cityIds);
+  const cityFilter=cityIds===null?'':'AND c.city_id = ANY($4::int[])';
 
   const query = `
     SELECT
@@ -1518,6 +1530,7 @@ router.post("/top-supervisors", async (req, res) => {
       ON a.emp_id = e.emp_id
      AND a.date::date BETWEEN $1::date AND $2::date
     WHERE ($3::int IS NULL OR c.city_id = $3::int)
+      ${cityFilter}
     GROUP BY u.user_id, u.name
     HAVING COUNT(DISTINCT e.emp_id) > 0
     ORDER BY attendance_rate DESC, present DESC
@@ -1547,19 +1560,22 @@ router.post("/top-supervisors", async (req, res) => {
 // ── Attendance Trend ─────────────────────────────────────────────
 router.post("/attendance-trend", async (req, res) => {
   const requestingUser = req.user;
-  const isAdmin = requestingUser?.role === "admin";
+  const isAdmin = ['admin','super_admin','superadmin'].includes(requestingUser?.role);
   const { user_id, city_id, startDate: startDateRaw, endDate: endDateRaw } = req.body;
   const { cityId, valid: cityValid } = normalizeCityIdInput(city_id);
 
   if (!cityValid) return res.status(400).json({ error: "Invalid city ID" });
 
-  const { cityId: scopedCityId } = enforceCityScope(req, cityId ?? null);
+  const { cityId: scopedCityId, allowed } = enforceCityScope(req, cityId ?? null);
+  if(!allowed)return res.status(403).json({error:"Forbidden: city not permitted for dashboard"});
   const { startDate, endDate } = resolveDateRange(startDateRaw, endDateRaw);
 
   const effectiveUserId = isAdmin ? user_id : requestingUser?.user_id;
 
   const params = [startDate, endDate];
   let filterClause = "";
+  const cityIds=dashboardCityIds(req);
+  if(cityIds!==null){params.push(cityIds);filterClause+=` AND c.city_id = ANY($${params.length}::int[])`;}
   if (scopedCityId) {
     params.push(scopedCityId);
     filterClause += ` AND c.city_id = $${params.length}`;
