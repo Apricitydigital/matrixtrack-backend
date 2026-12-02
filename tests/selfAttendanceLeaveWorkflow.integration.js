@@ -6,6 +6,7 @@ const vm = require('vm');
 const { PGlite } = require('@electric-sql/pglite');
 async function main() {
   const db = new PGlite();
+  const pushed=[];const pushStub=async(rows,regular=false)=>{pushed.push(...rows.map(row=>({...row,delivery_regular:regular})));};
   const id = n => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
   const client = { release() {}, query: (sql, params) => db.query(sql, params) };
   const pool = { query: client.query, connect: async () => client };
@@ -18,6 +19,7 @@ async function main() {
   };
   try {
     await db.exec(`CREATE TABLE users(user_id INT PRIMARY KEY,name TEXT);
+      CREATE TABLE permissions(module TEXT,action TEXT);
       CREATE TABLE wards(ward_id INT PRIMARY KEY,ward_name TEXT);
       CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,emp_code TEXT,kothi_id INT,is_active BOOLEAN DEFAULT TRUE);
       CREATE TABLE designation(designation_id INT PRIMARY KEY,designation_name TEXT);
@@ -43,9 +45,12 @@ async function main() {
     await db.exec(expiryMigration);await db.exec(expiryMigration);
     const hodMigration=fs.readFileSync(path.join(__dirname,'../db/migrations/20261016_self_attendance_hod_leave_approval.sql'),'utf8');
     await db.exec(hodMigration);await db.exec(hodMigration);
+    await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_employee_leave_hierarchy.sql'),'utf8'));
     const punch = load('../utils/selfAttendancePunchCutoff.js', { fs, path, '../config/db': pool });
-    const utility = load('../utils/selfAttendanceLeaveWorkflow.js', { './selfAttendancePunchCutoff': punch });
+    const hierarchy=load('../utils/leaveHierarchy.js',{'./selfAttendancePunchCutoff':punch});
+    const utility = load('../utils/selfAttendanceLeaveWorkflow.js', { './leaveHierarchy': hierarchy });
     const controller = load('../controllers/selfAttendanceLeaveWorkflowController.js', {
+      '../utils/leaveHierarchy':hierarchy,'../utils/selfAttendancePushService':{sendPushToSelfAttendances:pushStub},crypto:require('crypto'),
       '../config/db': pool, '../utils/selfAttendanceLeaveSchema': { ensureSelfAttendanceLeaveSchema: async () => {} },
       '../utils/selfAttendancePunchCutoff': punch, '../utils/selfAttendanceWeeklyOff': { todayIST: () => '2026-10-15' }, '../utils/selfAttendanceLeaveWorkflow': utility,
     });
@@ -68,12 +73,12 @@ async function main() {
     assert.equal((await review(request,3)).code,403,'HO cannot approve before PM');
     assert.equal((await review(request,4)).code,403,'Head of Department is read only');
     assert.equal((await review(request,5)).code,403,'Other site cannot review');
-    assert.equal((await call('getTeamRequests',1)).code,403);
+    assert.equal((await call('getTeamRequests',1)).body.data.length,0);
     assert.equal((await call('getTeamRequests',5)).body.data.length,0);
     const pm=await review(request,2); assert.equal(pm.code,200); assert.equal(pm.body.data.status,'pending'); assert.equal(pm.body.data.approval_stage,'pending_ho');
     assert.equal((await review(request,2)).code,403,'PM cannot approve HO stage');
     const ho=await review(request,3); assert.equal(ho.code,200); assert.equal(ho.body.data.status,'approved');
-    assert.equal((await review(request,3)).code,409,'Repeated review is blocked');
+    assert.equal((await review(request,3)).code,403,'Repeated review is blocked');
     assert.equal((await submit('2026-10-16')).code,409,'Approved request cannot be overwritten');
     const personal=await call('getMyLeaveRequests',1,{query:{month:'2026-10'}});
     const approved=personal.body.data.find(r=>r.id===request);
@@ -102,7 +107,7 @@ async function main() {
     const hodList=(await call('getTeamRequests',4)).body.data.find(r=>r.id===hoSelf.body.data.id);assert.equal(hodList.can_review,true);
     const hodApproval=await review(hoSelf.body.data.id,4);assert.equal(hodApproval.body.data.status,'approved');assert.equal(hodApproval.body.data.hod_reviewer_id,id(4));
     const hoOwn=(await call('getMyLeaveRequests',3)).body.data.find(r=>r.id===hoSelf.body.data.id);assert.equal(hoOwn.hod_reviewer_name,'Country');assert.equal(hoOwn.history.at(-1).new_values.hod_note,'Verified');
-    assert.equal((await review(hoSelf.body.data.id,4)).code,409);
+    assert.equal((await review(hoSelf.body.data.id,4)).code,403);
     const hoRejected=await submit('2026-10-21',3);assert.equal((await review(hoRejected.body.data.id,4,'reject')).body.data.status,'rejected');
     const hoResubmitted=await submit('2026-10-21',3);assert.equal(hoResubmitted.body.data.approval_stage,'pending_hod');assert.equal(hoResubmitted.body.data.hod_reviewer_id,null);
     assert.ok((await db.query("SELECT 1 FROM self_attendance_notifications WHERE self_attendance_id=$1 AND metadata->>'stage'='pending_hod'",[id(4)])).rows.length);
@@ -152,6 +157,127 @@ async function main() {
     for(const record of expiredRequests) {assert.ok(!pending.some(r=>r.id===record.id));assert.ok(rejected.some(r=>r.id===record.id && !r.can_review));}
     console.log('PASS: past PM/HO requests expire once, current/future and approved requests are preserved, audit/notifications persist and pending lists release expired requests.');
     console.log('PASS: PM → HO order, scope, self/dual-role denial, audit snapshots, reviewer names, notifications, quota reservation and period bounds, resubmission, week-off guard and live revocation.');
+    // Employee hierarchy and multi-date requests use the same real controllers and SQL.
+    await db.exec(`ALTER TABLE users ADD COLUMN role TEXT, ADD COLUMN permissions JSONB, ADD COLUMN is_deleted BOOLEAN DEFAULT FALSE, ADD COLUMN emp_code TEXT;
+      INSERT INTO users(user_id,name,role,permissions,emp_code) VALUES(10,'Admin','admin',NULL,NULL),(11,'Reader','admin','{"modules":{"self_attendance_leave_hierarchy":"view"}}',NULL),(12,'Denied','admin','{"modules":{}}',NULL),(20,'Regular reviewer','employee',NULL,'R20');
+      ALTER TABLE self_attendance_employees ADD COLUMN city_id INT DEFAULT 1, ADD COLUMN zone_id INT,ADD COLUMN ward_id INT,ADD COLUMN mobile TEXT;
+      ALTER TABLE wards ADD COLUMN zone_id INT DEFAULT 1,ADD COLUMN sector_id INT;
+      CREATE TABLE cities(city_id INT,city_name TEXT);INSERT INTO cities VALUES(1,'City A'),(2,'City B');
+      CREATE TABLE zones(zone_id INT,city_id INT);INSERT INTO zones VALUES(1,1),(2,2);
+      CREATE TABLE sectors(sector_id INT,zone_id INT);
+      UPDATE self_attendance_employees SET city_id=2 WHERE id='${id(5)}';
+      CREATE TABLE employee(emp_id INT PRIMARY KEY,name TEXT,emp_code TEXT,phone TEXT,self_attendance_enabled BOOLEAN);
+      INSERT INTO employee VALUES(20,'Regular reviewer','R20','9000000020',FALSE);
+      CREATE TABLE self_attendance_holidays(holiday_date DATE,city_id INT,zone_id INT,ward_id INT,kothi_id INT);
+      CREATE FUNCTION self_attendance_is_paid_day(person UUID,on_date DATE) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT TRUE $$;`);
+    const employeeMigration=fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_employee_leave_hierarchy.sql'),'utf8');
+    await db.exec(employeeMigration);await db.exec(employeeMigration);
+    assert.equal((await db.query("SELECT COUNT(*)::int n FROM permissions WHERE module='self-attendance-leave-hierarchy'")).rows[0].n,2);
+    const express=require('express'),http=require('node:http'),{PassThrough}=require('node:stream');
+    const permissions=load('../middleware/permissionMiddleware.js',{'../config/db':pool,'../utils/userCityAccess':{fetchUserCityAccess:async()=>({all:false,ids:[1]}),invalidateCityAccessCache(){}}});
+    const router=load('../routes/selfAttendanceLeaveHierarchyRoutes.js',{'express':express,'../config/db':pool,'../middleware/authMiddleware':(req,res,next)=>{req.user={user_id:Number(req.headers['x-user']),role:'admin'};next();},'../middleware/cityScope':{attachCityScope:(req,res,next)=>{req.cityScope={all:false,ids:[1]};next();}},'../middleware/permissionMiddleware':permissions,'../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},'../utils/leaveHierarchy':hierarchy,'../utils/selfAttendancePushService':{sendPushToSelfAttendances:pushStub}});
+    const app=express();app.use(express.json());app.use(router);
+    const admin=(url,{method='GET',body,user=10}={})=>new Promise((resolve,reject)=>{
+      const req=new http.IncomingMessage(new PassThrough());req.url=url;req.method=method;const bytes=body?Buffer.from(JSON.stringify(body)):null;req.headers={'x-user':String(user),...(bytes?{'content-type':'application/json','content-length':String(bytes.length)}:{})};
+      const res=new http.ServerResponse(req),chunks=[];res.write=c=>{chunks.push(Buffer.from(c));return true;};res.end=c=>{if(c)chunks.push(Buffer.from(c));resolve({code:res.statusCode,body:JSON.parse(Buffer.concat(chunks).toString())});return res;};app.handle(req,res,reject);if(bytes)req.push(bytes);req.push(null);
+    });
+    const target='/'+id(1),selfPerson=n=>({kind:'self_attendance',id:id(n)}),regular={kind:'regular',id:'20'};
+    assert.equal((await admin('/',{user:12})).code,403);
+    assert.equal((await admin('/',{user:11})).code,200);
+    assert.equal((await admin(target,{user:11,method:'PUT',body:{expected_updated_at:null,steps:[selfPerson(2),regular]}})).code,403);
+    assert.equal((await admin('/'+id(5)+'/pending')).code,404,'scoped admin cannot inspect outside city');
+    const directory=await admin('/?search=Employee');assert.equal(directory.code,200);assert.equal(directory.body.data[0].default_chain.steps[1].approvers[0].name,'Dual role');
+    assert.equal((await admin('/approvers?search=R20')).body.data[0].kind,'regular','regular employees are searchable as approvers');
+    for(const steps of [[selfPerson(1),regular],[regular,regular],[{kind:'regular',id:'999'},selfPerson(3)]])assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:null,steps}})).code,400);
+    assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:null,steps:[regular,selfPerson(3)]}})).code,200);
+    assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:null,steps:[selfPerson(2),selfPerson(3)]}})).code,409,'stale editor cannot overwrite mapping');
+    const batch=dates=>call('requestLeave',1,{body:{dates,leave_type:'UNPAID',reason:'Travel'}});
+    const beforeBatch=Number((await db.query('SELECT COUNT(*) n FROM self_attendance_leave_requests')).rows[0].n);
+    assert.equal((await batch(['2027-01-02','2027-01-03'])).code,400,'one week off fails whole batch');
+    assert.equal(Number((await db.query('SELECT COUNT(*) n FROM self_attendance_leave_requests')).rows[0].n),beforeBatch,'failed batch saves no dates or notifications');
+    assert.equal((await batch(['2027-01-04','2027-01-04'])).code,400,'duplicate payload dates rejected');
+    const multi=await batch(['2027-01-04','2027-01-05','2027-01-06']);assert.equal(multi.code,200);assert.equal(multi.body.data.length,3);assert.equal(new Set(multi.body.data.map(r=>r.batch_id)).size,1);
+    assert.equal((await batch(['2027-01-07','2027-01-05'])).code,409);assert.equal((await db.query("SELECT 1 FROM self_attendance_leave_requests WHERE requested_date='2027-01-07'")).rows.length,0,'later duplicate rolls back earlier batch date');
+    const firstCustom=multi.body.data[0];assert.equal(firstCustom.approval_chain.steps[0].approvers[0].kind,'regular');
+    const asRegular={leaveActor:{...regular,userId:20}};
+    assert.equal((await call('getReviewCapabilities',null,asRegular)).body.can_view,true);
+    const inbox=await call('getTeamRequests',null,asRegular);assert.equal(inbox.code,200);assert.equal(inbox.body.data.filter(r=>r.can_review).length,3,'regular reviewer has a working assigned inbox');
+    assert.equal((await review(firstCustom.id,6)).code,403,'site Project Head cannot bypass custom mapping');
+    const regularReview=await call('review',null,{...asRegular,params:{id:firstCustom.id},body:{decision:'allow',note:'Verified regular'}});assert.equal(regularReview.code,200);assert.equal(regularReview.body.data.approval_stage,'pending_ho');
+    assert.equal(regularReview.body.data.approval_chain.steps[0].decision.actor.name,'Regular reviewer');
+    assert.equal((await review(firstCustom.id,3)).body.data.status,'approved');
+    assert.equal((await db.query('SELECT self_attendance_is_paid_day($1,$2) paid',[id(1),'2027-01-04'])).rows[0].paid,false,'approved Leave contributes no payable day');
+    assert.equal((await db.query("SELECT actor_user_id FROM self_attendance_leave_request_logs WHERE request_id=$1 AND actor_type='employee'",[firstCustom.id])).rows[0].actor_user_id,20);
+    const secondCustom=multi.body.data[1];
+    assert.equal((await admin(target+'/requests/'+secondCustom.id+'/reassign',{method:'POST',body:{approver:selfPerson(3),note:'Duplicate levels'}})).code,400,'first reassignment cannot make both levels the same reviewer');
+    assert.equal((await admin(target+'/requests/'+secondCustom.id+'/reassign',{method:'POST',body:{approver:selfPerson(2),note:'Alternate reviewer'}})).code,200);
+    assert.equal((await call('review',null,{...asRegular,params:{id:secondCustom.id},body:{decision:'allow'}})).code,403,'reassignment revokes previous reviewer');
+    assert.equal((await review(secondCustom.id,2)).code,200,'new assigned reviewer may approve independent of designation');
+    assert.equal((await admin(target+'/requests/'+secondCustom.id+'/reassign',{method:'POST',body:{approver:selfPerson(2),note:'Same final reviewer'}})).code,400,'final cannot equal completed first reviewer');
+    const replaced=await admin(target+'/requests/'+secondCustom.id+'/reassign',{method:'POST',body:{approver:selfPerson(4),note:'Escalate final review'}});assert.equal(replaced.code,200);assert.equal(replaced.body.data.approval_chain.steps[0].decision.actor.id,id(2),'completed approval retained');
+    assert.equal((await review(secondCustom.id,3)).code,403);assert.equal((await review(secondCustom.id,4)).body.data.status,'approved');
+    assert.equal((await admin(target+'/history')).body.data.filter(h=>h.action==='reassigned').length,2);
+    const version=(await admin('/?search=Employee')).body.data[0].mapping_version;
+    assert.equal((await admin(target,{method:'DELETE',body:{expected_updated_at:version}})).code,200);
+    assert.equal((await call('getTeamRequests',null,asRegular)).body.data.some(r=>r.id===multi.body.data[2].id&&r.can_review),true,'reset applies only to new requests');
+    const backToDefault=await batch(['2027-02-01']);assert.equal(backToDefault.body.data[0].approval_chain.mode,'default');
+    await db.query("INSERT INTO self_attendance_leave_allocations VALUES($1,'MEDICAL','quarterly',1)",[id(1)]);
+    const paidBatch=await call('requestLeave',1,{body:{dates:['2027-03-30','2027-04-01'],leave_type:'MEDICAL'}});assert.equal(paidBatch.code,200,'quotas follow each selected calendar quarter');
+    assert.equal((await call('requestLeave',1,{body:{dates:['2027-07-01','2027-07-02'],leave_type:'MEDICAL'}})).code,400);
+    assert.equal((await db.query("SELECT 1 FROM self_attendance_leave_requests WHERE requested_date IN ('2027-07-01','2027-07-02')")).rows.length,0,'quota exhaustion rolls back complete batch');
+    // Explicit routing exercise: change an employee's hierarchy while older requests remain pending.
+    const notificationRows=async request=>(await db.query("SELECT self_attendance_id::text recipient,type,metadata FROM self_attendance_notifications WHERE metadata->>'request_id'=$1",[request])).rows;
+    const latestVersion=async employee=>(await db.query('SELECT updated_at::text version FROM self_attendance_leave_hierarchies WHERE self_attendance_id=$1',[employee])).rows[0]?.version??null;
+    const mapTo=async(employee,steps)=>{const result=await admin('/'+employee,{method:'PUT',body:{expected_updated_at:await latestVersion(employee),steps}});assert.equal(result.code,200,JSON.stringify(result.body));};
+    await mapTo(id(1),[selfPerson(2),selfPerson(4)]);
+    const routed=(await batch(['2027-08-02'])).body.data[0];
+    assert.deepEqual(Array.from(routed.approval_chain.steps,s=>s.approvers[0].id),[id(2),id(4)]);
+    let notices=await notificationRows(routed.id);
+    assert.ok(notices.some(n=>n.recipient===id(2)&&n.type==='leave-request'),'new first reviewer receives request notification');
+    assert.ok(!notices.some(n=>n.recipient===id(4)),'final reviewer is not notified before first approval');
+    assert.equal((await review(routed.id,4)).code,403,'final reviewer cannot skip first review');
+    assert.equal((await call('getTeamRequests',null,asRegular)).body.data.find(r=>r.id===multi.body.data[2].id).can_review,true,'older pending request stays with its previous first reviewer');
+    assert.equal((await review(multi.body.data[2].id,2)).code,403,'saving new hierarchy does not transfer an old pending request');
+    await mapTo(id(1),[selfPerson(6),regular]);
+    assert.equal((await review(routed.id,6)).code,403,'later mapping changes cannot take over the in-flight snapshot');
+    assert.equal((await review(routed.id,2)).body.data.approval_stage,'pending_ho');
+    notices=await notificationRows(routed.id);assert.ok(notices.some(n=>n.recipient===id(4)&&n.metadata.stage==='pending_ho'),'first approval routes notification to original snapshot final reviewer');
+    assert.equal((await review(routed.id,4)).body.data.status,'approved');
+    const regularFinal=(await batch(['2027-09-01'])).body.data[0];
+    assert.equal((await call('getTeamRequests',null,asRegular)).body.data.find(r=>r.id===regularFinal.id).can_review,false,'assigned regular final reviewer can view but cannot review early');
+    assert.ok(!pushed.some(n=>n.metadata?.request_id===regularFinal.id&&n.delivery_regular),'regular final reviewer receives no early push');
+    assert.equal((await review(regularFinal.id,6)).body.data.approval_stage,'pending_ho');
+    assert.ok(pushed.some(n=>n.metadata?.request_id===regularFinal.id&&n.delivery_regular&&n.self_attendance_id==='20'),'regular final reviewer push is dispatched to the mapped employee account after first approval');
+    assert.equal((await call('getTeamRequests',null,asRegular)).body.data.find(r=>r.id===regularFinal.id).can_review,true);
+    const regularDecision=(decision,note)=>call('review',null,{...asRegular,params:{id:regularFinal.id},body:{decision,note}});
+    assert.equal((await regularDecision('reject','')).code,400,'rejection requires reason');
+    assert.equal((await regularDecision('reject','Team unavailable')).body.data.status,'rejected');
+    await mapTo(id(1),[selfPerson(4),selfPerson(2)]);
+    const retry=(await batch(['2027-09-01'])).body.data[0];assert.equal(retry.id,regularFinal.id);
+    assert.deepEqual(Array.from(retry.approval_chain.steps,s=>s.approvers[0].id),[id(4),id(2)],'rejected date resubmission uses latest mapping');
+    assert.ok(retry.approval_chain.steps.every(s=>!s.decision),'resubmission clears previous decisions');
+    assert.equal((await regularDecision('allow','Old final reviewer')).code,403);
+    assert.equal((await review(retry.id,4)).body.data.approval_stage,'pending_ho');assert.equal((await review(retry.id,2)).body.data.status,'approved');
+    await mapTo(id(3),[selfPerson(2),regular]);
+    const customHo=(await submit('2027-08-04',3,'UNPAID')).body.data;
+    await db.exec(hodMigration);
+    assert.equal((await db.query('SELECT approval_stage FROM self_attendance_leave_requests WHERE id=$1',[customHo.id])).rows[0].approval_stage,'pending_pm','startup HOD migration preserves explicit HO employee custom mapping');
+    assert.equal((await review(customHo.id,2)).body.data.approval_stage,'pending_ho');
+    assert.equal((await call('review',null,{...asRegular,params:{id:customHo.id},body:{decision:'allow',note:'Final approval'}})).body.data.status,'approved','regular employee can be final approver');
+    const beforeAtomic=(await db.query('SELECT (SELECT COUNT(*) FROM self_attendance_notifications) notices,(SELECT COUNT(*) FROM self_attendance_leave_request_logs) logs')).rows[0];
+    assert.equal((await batch(['2027-10-01','2027-10-03'])).code,400);
+    assert.deepEqual((await db.query('SELECT (SELECT COUNT(*) FROM self_attendance_notifications) notices,(SELECT COUNT(*) FROM self_attendance_leave_request_logs) logs')).rows[0],beforeAtomic,'failed batch rolls back notifications and audit too');
+    console.log('PASS: changed A -> B hierarchy routes new requests to B; old pending snapshots stay pinned; first/final notification order, regular final approval, rejection/resubmission and custom HO mapping survive migration replay.');
+
+    assert.equal((await submit('2027-10-04',5,'UNPAID')).code,409,'incomplete default hierarchy blocks submission instead of routing to an arbitrary reviewer');
+    await db.query('UPDATE self_attendance_employees SET is_active=FALSE WHERE id=$1',[id(3)]);
+    assert.equal((await call('review',null,{...asRegular,params:{id:multi.body.data[2].id},body:{decision:'allow',note:'First review'}})).body.data.approval_stage,'pending_ho');
+    assert.equal((await review(multi.body.data[2].id,3)).code,403,'inactive final reviewer cannot approve an existing pending request');
+    assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:await latestVersion(id(1)),steps:[regular,selfPerson(3)]}})).code,400,'inactive approver cannot be assigned');
+    await db.query("UPDATE users SET permissions='{\"is_active\":false}' WHERE user_id=20");
+    assert.equal((await call('getReviewCapabilities',null,asRegular)).code,403,'a disabled regular account loses inbox access with its existing token');
+    console.log('PASS: unlimited unpaid Leave, atomic multi-date batches, quarterly boundaries, scoped admin grants, default/custom/regular employee hierarchy, reassignment and immutable completed approval audit.');
+
   } finally { await db.close(); }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

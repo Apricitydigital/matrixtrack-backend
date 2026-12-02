@@ -3311,6 +3311,43 @@ router.get("/self/status", authenticate, async (req, res) => {
   }
 });
 
+const punchoutFlow=require('../../utils/punchoutAccountability');
+const regularFollowup=handler=>async(req,res)=>{try{
+  await ensureSelfAttendanceSupport();
+  const resolved=await resolveEmployeeForUser(req.user);
+  if(!resolved)return res.status(404).json({success:false,message:'Employee profile not found.'});
+  await punchoutFlow.ensureSchema();
+  await handler(req,res,resolved.employee.emp_id);
+}catch(e){if(!e.status)console.error('[Regular punchout followup]',e.message);res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to process punch-out follow-up.'});}};
+const regularLeave=handler=>async(req,res)=>{try{
+ await ensureSelfAttendanceSupport();const found=await resolveEmployeeForUser(req.user);
+ if(!found)return res.status(404).json({success:false,message:'Employee profile not found.'});
+ req.leaveActor={kind:'regular',id:String(found.employee.emp_id),userId:req.user.user_id||req.user.id||req.user.userId};
+ return handler(req,res);
+}catch(e){res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to load assigned leave requests.'});}};
+router.get('/self/leave/review-capabilities',authenticate,regularLeave(require('../../controllers/selfAttendanceLeaveWorkflowController').getReviewCapabilities));
+router.get('/self/leave/team-requests',authenticate,regularLeave(require('../../controllers/selfAttendanceLeaveWorkflowController').getTeamRequests));
+router.post('/self/leave/team-requests/:id/review',authenticate,regularLeave(require('../../controllers/selfAttendanceLeaveWorkflowController').review));
+router.get('/self/punchout-followups',authenticate,regularFollowup(async(req,res,id)=>res.json({success:true,data:await punchoutFlow.pending('regular',id)})));
+router.post('/self/punchout-followups/:id/respond',authenticate,regularFollowup(async(req,res,id)=>res.json({success:true,data:await punchoutFlow.respond('regular',id,req.params.id,req.body||{})})));
+router.post('/self/punchout-push/register',authenticate,regularFollowup(async(req,res,id)=>{
+  const service=require('../../utils/selfAttendancePushService');
+  const token=String(req.body?.token||'').trim(),platform=req.body?.platform;
+  if(!token||token.length>255||!['android','ios'].includes(platform))return res.status(400).json({success:false,message:'Valid device token and platform required.'});
+  const provider=service.normalizePushProvider(req.body?.provider,platform,token);
+  const arn=provider==='expo'?null:await service.ensureSnsPlatformEndpoint({deviceToken:token,provider,platform,customUserData:`employee:${id}`});
+  await pool.query(`INSERT INTO punchout_regular_push_tokens(expo_push_token,emp_id,push_provider,platform_endpoint_arn,platform)
+    VALUES($1,$2,$3,$4,$5) ON CONFLICT(expo_push_token) DO UPDATE SET emp_id=$2,push_provider=$3,platform_endpoint_arn=$4,platform=$5,is_active=TRUE,updated_at=NOW()`,[token,id,provider,arn,platform]);
+  // A phone belongs to its currently signed-in attendance account.
+  await service.ensureSelfAttendancePushSchema();
+  await pool.query('UPDATE self_attendance_push_tokens SET is_active=FALSE WHERE expo_push_token=$1',[token]);
+  res.json({success:true});
+}));
+router.post('/self/punchout-push/unregister',authenticate,regularFollowup(async(req,res,id)=>{
+  await pool.query('UPDATE punchout_regular_push_tokens SET is_active=FALSE,updated_at=NOW() WHERE emp_id=$1 AND expo_push_token=$2',[id,String(req.body?.token||'')]);
+  res.json({success:true});
+}));
+
 router.get('/self/punch-out-warning',authenticate,async(req,res)=>{
   try{
     await ensureSelfAttendanceSupport();

@@ -160,6 +160,7 @@ const ensureSelfAttendanceLeaveSchema = async ({ expirePending = true } = {}) =>
         await client.query(require('fs').readFileSync(require('path').join(__dirname, '../db/migrations/20261016_self_attendance_leave_expiry.sql'), 'utf8'));
         await client.query(require('fs').readFileSync(require('path').join(__dirname, '../db/migrations/20261016_self_attendance_holiday_permissions.sql'), 'utf8'));
         await client.query(require('fs').readFileSync(require('path').join(__dirname, '../db/migrations/20261016_self_attendance_hod_leave_approval.sql'), 'utf8'));
+        await client.query(require('fs').readFileSync(require('path').join(__dirname, '../db/migrations/20261202_employee_leave_hierarchy.sql'), 'utf8'));
         await client.query("COMMIT");
       } catch (error) {
         schemaError=error;

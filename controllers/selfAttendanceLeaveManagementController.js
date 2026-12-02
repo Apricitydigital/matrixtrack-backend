@@ -230,10 +230,12 @@ const getLeaveRequests = async (req, res) => {
         plr.reason,
         plr.status,
         plr.approval_stage,
+        plr.approval_chain,
+        plr.approval_route,
         plr.requested_at,
         plr.review_note,
         plr.reviewed_at,
-        COALESCE((SELECT full_name FROM self_attendance_employees WHERE id=plr.hod_reviewer_id),
+        COALESCE(plr.approval_chain->'steps'->-1->'decision'->'actor'->>'name',plr.approval_chain->'steps'->0->'decision'->'actor'->>'name',(SELECT full_name FROM self_attendance_employees WHERE id=plr.hod_reviewer_id),
           (SELECT full_name FROM self_attendance_employees WHERE id=plr.ho_reviewer_id),
           (SELECT full_name FROM self_attendance_employees WHERE id=plr.pm_reviewer_id),reviewer.name) AS reviewed_by_name,
         c.city_name,
@@ -296,7 +298,7 @@ const getLeaveRequests = async (req, res) => {
 
 const reviewLeaveRequest = async (req, res) => res.status(403).json({
   success: false,
-  message: 'Leave requests require Project Head approval followed by HO Coordinator approval in the employee app.',
+  message: 'Leave requests must be reviewed by the assigned approvers in the employee app.',
 });
 
 const approveLeaveRequest = async (req, res) => reviewLeaveRequest(req, res, "approved");

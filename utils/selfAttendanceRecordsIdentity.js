@@ -122,7 +122,7 @@ function reviewedPaidDaySql(person, date) {
   return `(self_attendance_is_paid_day(${person},${date}) OR (
     EXISTS(SELECT 1 FROM attendance_identity_links m WHERE m.primary_id=${person}) AND (
       EXISTS(SELECT 1 FROM self_attendance_records identity_a WHERE identity_a.self_attendance_id=${person} AND identity_a.date=${date} AND identity_a.punch_in IS NOT NULL)
-      OR EXISTS(SELECT 1 FROM self_attendance_leave_requests identity_l WHERE identity_l.self_attendance_id=${person} AND identity_l.requested_date=${date} AND identity_l.status='approved')
+      OR EXISTS(SELECT 1 FROM self_attendance_leave_requests identity_l WHERE identity_l.self_attendance_id=${person} AND identity_l.requested_date=${date} AND identity_l.status='approved' AND identity_l.leave_type<>'UNPAID')
     )))`;
 }
 

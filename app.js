@@ -460,21 +460,23 @@ if (SELF_ATTENDANCE_REMINDER_CRON_ENABLED && isPrimaryCronInstance) {
 
 // =======================
 // ⏰ AUTO PUNCH-OUT CRON
-// Runs once at 00:00 and 07:00 IST.
-// Only open records with at least eight elapsed hours are eligible.
+// Midnight: at least nine hours. Morning: all previous-date open punches.
+// These are fixed policy-specific schedules; legacy HOURS/CRON_EXPR overrides
+// cannot accidentally apply the morning catch-up policy at another time.
 // Set AUTO_PUNCHOUT_CRON_ENABLED=false in .env to disable.
 // =======================
 const AUTO_PUNCHOUT_CRON_ENABLED = process.env.AUTO_PUNCHOUT_CRON_ENABLED !== "false";
-const AUTO_PUNCHOUT_CRON_EXPR = process.env.AUTO_PUNCHOUT_CRON_EXPR || "0 0,7 * * *";
 let autoPunchOutRunning = false;
 if (AUTO_PUNCHOUT_CRON_ENABLED && isPrimaryCronInstance) {
-  cron.schedule(AUTO_PUNCHOUT_CRON_EXPR, async () => {
-    if (autoPunchOutRunning) return;
-    autoPunchOutRunning = true;
-    try { await runAutoPunchOut(); }
-    finally { autoPunchOutRunning = false; }
-  }, { timezone: "Asia/Kolkata" });
-  console.log(`[AutoPunchOut Cron] Registered: "${AUTO_PUNCHOUT_CRON_EXPR}" (IST).`);
+  for (const [expression, mode] of [['0 0 * * *', 'midnight'], ['0 7 * * *', 'previous_day']]) {
+    cron.schedule(expression, async () => {
+      if (autoPunchOutRunning) return;
+      autoPunchOutRunning = true;
+      try { await runAutoPunchOut({ mode }); }
+      finally { autoPunchOutRunning = false; }
+    }, { timezone: "Asia/Kolkata" });
+    console.log(`[AutoPunchOut Cron] Registered: "${expression}" (${mode}, IST).`);
+  }
 } else {
   console.log("[AutoPunchOut Cron] Disabled or non-primary instance; skipping.");
 }

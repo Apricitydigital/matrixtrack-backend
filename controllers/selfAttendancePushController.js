@@ -27,6 +27,8 @@ const registerPushToken = async (req, res) => {
       platform: platform || null,
       existingEndpointArn: endpointArn,
     });
+    await require('../utils/punchoutAccountability').ensureSchema();
+    await require('../config/db').query('UPDATE punchout_regular_push_tokens SET is_active=FALSE,updated_at=NOW() WHERE expo_push_token=$1',[token]);
     return res.json({ success: true, message: "Push token registered.", data: result });
   } catch (error) {
     console.error("[SelfAttendancePush] registerPushToken error:", error.message);

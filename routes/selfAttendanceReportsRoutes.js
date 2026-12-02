@@ -20,6 +20,8 @@ const {
   getHolidayLogs,
 } = require("../controllers/selfAttendanceLeaveManagementController");
 const {
+  getAllocationEmployees,
+  requireAllocationAccount,
   getLeaveAllocations,
   setLeaveAllocations,
   getAllocationLogs,
@@ -105,16 +107,17 @@ router.get("/self-attendance-leave/holidays/logs", authorize("self-attendance-ho
 /**
  * @route   GET /api/admin/self-attendance-leave/allocations/:id
  */
-router.get('/self-attendance-leave/allocations/:id', authorize("self-attendance-leave-allocation", "view"), getLeaveAllocations);
+router.get('/self-attendance-leave/allocation-employees',requireAllocationAccount,authorize('self-attendance-leave-allocation','view'),getAllocationEmployees);
+router.get('/self-attendance-leave/allocations/:id', requireAllocationAccount, authorize("self-attendance-leave-allocation", "view"), getLeaveAllocations);
 
 /**
  * @route   PUT /api/admin/self-attendance-leave/allocations/:id
  */
-router.put('/self-attendance-leave/allocations/:id', authorize("self-attendance-leave-allocation", "write"), setLeaveAllocations);
+router.put('/self-attendance-leave/allocations/:id', requireAllocationAccount, authorize("self-attendance-leave-allocation", "write"), (req,res,next)=>req.body?.week_off_days===undefined?next():authorize("self-attendance-weekly-off","write")(req,res,next), setLeaveAllocations);
 
 /**
  * @route   GET /api/admin/self-attendance-leave/allocations/:id/logs
  */
-router.get('/self-attendance-leave/allocations/:id/logs', authorize("self-attendance-leave-allocation", "view"), getAllocationLogs);
+router.get('/self-attendance-leave/allocations/:id/logs', requireAllocationAccount, authorize("self-attendance-leave-allocation", "view"), getAllocationLogs);
 
 module.exports = router;

@@ -70,7 +70,7 @@ $$ LANGUAGE sql STABLE;
 CREATE OR REPLACE FUNCTION self_attendance_is_paid_day(person UUID, on_date DATE) RETURNS BOOLEAN AS $$
   SELECT self_attendance_is_week_off(person,on_date)
     OR EXISTS (SELECT 1 FROM self_attendance_records a WHERE a.self_attendance_id=person AND a.date=on_date AND a.punch_in IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM self_attendance_leave_requests l WHERE l.self_attendance_id=person AND l.requested_date=on_date AND l.status='approved')
+    OR EXISTS (SELECT 1 FROM self_attendance_leave_requests l WHERE l.self_attendance_id=person AND l.requested_date=on_date AND l.status='approved' AND l.leave_type<>'UNPAID')
     OR EXISTS (SELECT 1 FROM self_attendance_holidays h JOIN self_attendance_employees p ON p.id=person
       WHERE h.holiday_date=on_date AND h.city_id=p.city_id AND (h.zone_id IS NULL OR h.zone_id=p.zone_id)
       AND (h.ward_id IS NULL OR h.ward_id=p.ward_id) AND (h.kothi_id IS NULL OR h.kothi_id=p.kothi_id))

@@ -15,7 +15,7 @@ const {
   getMyNotifications,
   markNotificationRead,
 } = require("../controllers/selfAttendanceLeaveController");
-const { requestLeave, getMyLeaveRequests, getBalance: getMyLeaveBalance, getTeamRequests, review: reviewTeamLeave } = require('../controllers/selfAttendanceLeaveWorkflowController');
+const { requestLeave, getMyLeaveRequests, getBalance: getMyLeaveBalance, getTeamRequests, review: reviewTeamLeave, getReviewCapabilities } = require('../controllers/selfAttendanceLeaveWorkflowController');
 const { sendPushToSelfAttendances } = require('../utils/selfAttendancePushService');
 const {
   registerPushToken,
@@ -57,6 +57,7 @@ router.post('/geofencing/request', submitSelfAttendanceGeofenceRequest);
 router.post("/leave/request", requestLeave);
 router.get("/leave/requests", getMyLeaveRequests);
 router.get("/leave/balance", getMyLeaveBalance);
+router.get('/leave/review-capabilities',getReviewCapabilities);
 router.get('/leave/team-requests', getTeamRequests);
 router.post('/leave/team-requests/:id/review', reviewTeamLeave);
 router.get("/notifications", getMyNotifications);

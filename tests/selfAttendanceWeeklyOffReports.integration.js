@@ -6,11 +6,12 @@ module.exports = async function verifyReports(client) {
   await client.query(`ALTER TABLE self_attendance_employees ADD COLUMN mobile TEXT, ADD COLUMN email TEXT, ADD COLUMN created_at TIMESTAMPTZ DEFAULT NOW(), ADD COLUMN request_id UUID, ADD COLUMN selfie_url TEXT, ADD COLUMN face_locked BOOLEAN DEFAULT TRUE;
     ALTER TABLE sectors ADD COLUMN sector_name TEXT;
     ALTER TABLE self_attendance_records ADD COLUMN ward_id INT, ADD COLUMN city_id INT, ADD COLUMN zone_id INT, ADD COLUMN kothi_id INT;
-    ALTER TABLE self_attendance_leave_requests ADD COLUMN leave_type TEXT, ADD COLUMN reviewed_by INT, ADD COLUMN review_note TEXT, ADD COLUMN reviewed_at TIMESTAMPTZ, ADD COLUMN requested_at TIMESTAMPTZ DEFAULT NOW(), ADD COLUMN pm_reviewer_id UUID, ADD COLUMN ho_reviewer_id UUID, ADD COLUMN hod_reviewer_id UUID;
+    ALTER TABLE self_attendance_leave_requests ADD COLUMN IF NOT EXISTS leave_type TEXT, ADD COLUMN reviewed_by INT, ADD COLUMN review_note TEXT, ADD COLUMN reviewed_at TIMESTAMPTZ, ADD COLUMN requested_at TIMESTAMPTZ DEFAULT NOW(), ADD COLUMN pm_reviewer_id UUID, ADD COLUMN ho_reviewer_id UUID, ADD COLUMN hod_reviewer_id UUID;
     CREATE TABLE self_punch_requests(id UUID,ward_id INT,kothi_id INT);`);
   await client.query('CREATE TABLE IF NOT EXISTS self_attendance_records_blocks(self_attendance_id UUID PRIMARY KEY,is_blocked BOOLEAN,reason TEXT,updated_at TIMESTAMPTZ)');
   let reportQueryCount = 0;
   const dependencies = {
+    '../utils/transferredAttendanceEvidence':require('../utils/transferredAttendanceEvidence'),
     '../utils/attendanceBlockReporting': require('../utils/attendanceBlockReporting'),
     '../utils/selfAttendanceRecordsBlock': require('./helpers/unblockedAttendance'),
     '../utils/selfAttendanceRecordsIdentity': require('../utils/selfAttendanceRecordsIdentity'),
@@ -72,5 +73,15 @@ module.exports = async function verifyReports(client) {
   const holidayMonth=await run('getEmployeeAttendance',{month:'2026-10'},{id:person});
   assert.ok(holidayMonth.data.some(r=>r.status==='holiday'&&r.is_payable_day));
   console.log('PASS: actual daily/monthly attendance, detailed timeline, dashboard, site holidays and overlap-safe date-range payroll queries.');
+  await client.query(`INSERT INTO self_attendance_leave_requests(self_attendance_id,requested_date,status,leave_type) VALUES($1,'2026-10-15','approved','UNPAID')`,[person]);
+  const unpaidSummary=await run('getDateRangeAttendanceSummary',{self_attendance_id:person,start_date:'2026-10-15',end_date:'2026-10-15'});
+  assert.equal(unpaidSummary.data[0].effective_present,0);assert.equal(unpaidSummary.data[0].leave_days,1);assert.equal(unpaidSummary.data[0].unpaid_leave_days,1);assert.equal(unpaidSummary.data[0].payable_days,0);assert.equal(unpaidSummary.data[0].absent_days,0,'approved Leave is distinct from absence and adds no payroll credit');
+  const unpaidDetails=await run('getDateRangeAttendanceDetails',{self_attendance_id:person,start_date:'2026-10-15',end_date:'2026-10-15'});
+  assert.equal(unpaidDetails.data.payable_days,0);assert.equal(unpaidDetails.data.records[0].leave_type,'UNPAID');
+  await client.query("INSERT INTO self_attendance_leave_requests(self_attendance_id,requested_date,status,leave_type) VALUES($1,'2026-10-14','approved','UNPAID')",[person]);
+  const overlap=await run('getDateRangeAttendanceSummary',{self_attendance_id:person,start_date:'2026-10-14',end_date:'2026-10-16'});
+  assert.equal(overlap.data[0].payable_days,1,'holiday earns its own credit even if Leave overlaps');assert.equal(overlap.data[0].absent_days,1,'overlapping holiday and Leave do not hide another absent day');
+  await client.query("DELETE FROM self_attendance_leave_requests WHERE leave_type='UNPAID'");
+  console.log('PASS: unpaid Leave is visible in reports and contributes zero payable days.');
   await require('./selfAttendanceRecordsIdentity.integration')(client, dependencies);
 };

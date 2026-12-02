@@ -27,7 +27,7 @@ async function main() {
       CREATE TABLE wards(ward_id SERIAL PRIMARY KEY,ward_name TEXT,zone_id INT,sector_id INT);
       CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,emp_code TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,is_active BOOLEAN DEFAULT TRUE);
       CREATE TABLE self_attendance_records(id SERIAL PRIMARY KEY,self_attendance_id UUID,date DATE,punch_in TIMESTAMPTZ,punch_out TIMESTAMPTZ);
-      CREATE TABLE self_attendance_leave_requests(id SERIAL PRIMARY KEY,self_attendance_id UUID,requested_date DATE,status TEXT);
+      CREATE TABLE self_attendance_leave_requests(id SERIAL PRIMARY KEY,self_attendance_id UUID,requested_date DATE,status TEXT,leave_type TEXT DEFAULT 'PAID');
       CREATE TABLE self_attendance_holidays(id SERIAL PRIMARY KEY,holiday_date DATE,city_id INT,zone_id INT,ward_id INT,kothi_id INT);
       CREATE TABLE self_attendance_week_off(id UUID DEFAULT gen_random_uuid() PRIMARY KEY,self_attendance_id UUID UNIQUE REFERENCES self_attendance_employees,week_off_days INT[] DEFAULT '{}',created_by INT,updated_by INT,updated_at TIMESTAMPTZ DEFAULT NOW());
       INSERT INTO self_attendance_employees(id,full_name,emp_code,city_id,kothi_id) VALUES

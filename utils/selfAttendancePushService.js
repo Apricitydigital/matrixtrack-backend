@@ -316,7 +316,7 @@ const unregisterSelfAttendancePushToken = async ({ selfAttendanceId, expoPushTok
   return true;
 };
 
-const sendPushToSelfAttendances = async (notifications = []) => {
+const sendPushToSelfAttendances = async (notifications = [], regular = false) => {
   if (!Array.isArray(notifications) || notifications.length === 0) {
     return { sent: 0, failed: 0, invalidated: 0, noDestination: 0 };
   }
@@ -330,7 +330,7 @@ const sendPushToSelfAttendances = async (notifications = []) => {
   }
 
   const tokenRows = await pool.query(
-    `SELECT self_attendance_id, expo_push_token, push_provider, platform_endpoint_arn, platform
+    regular ? `SELECT emp_id::text AS self_attendance_id,expo_push_token,push_provider,platform_endpoint_arn,platform FROM punchout_regular_push_tokens WHERE emp_id=ANY($1::int[]) AND is_active=TRUE` : `SELECT self_attendance_id, expo_push_token, push_provider, platform_endpoint_arn, platform
      FROM self_attendance_push_tokens
      WHERE self_attendance_id = ANY($1::uuid[]) AND is_active = TRUE`,
     [selfAttendanceIds]
@@ -457,7 +457,7 @@ const sendPushToSelfAttendances = async (notifications = []) => {
 
   if (invalidTokens.size > 0) {
     await pool.query(
-      `UPDATE self_attendance_push_tokens
+      `UPDATE ${regular ? 'punchout_regular_push_tokens' : 'self_attendance_push_tokens'}
        SET is_active = FALSE, updated_at = NOW()
        WHERE expo_push_token = ANY($1::text[])`,
       [Array.from(invalidTokens)]
@@ -466,7 +466,7 @@ const sendPushToSelfAttendances = async (notifications = []) => {
 
   if (invalidEndpoints.size > 0) {
     await pool.query(
-      `UPDATE self_attendance_push_tokens
+      `UPDATE ${regular ? 'punchout_regular_push_tokens' : 'self_attendance_push_tokens'}
        SET is_active = FALSE, updated_at = NOW()
        WHERE platform_endpoint_arn = ANY($1::text[])`,
       [Array.from(invalidEndpoints)]
@@ -483,6 +483,8 @@ const sendPushToSelfAttendances = async (notifications = []) => {
 
 module.exports = {
   ensureSelfAttendancePushSchema,
+  ensureSnsPlatformEndpoint,
+  normalizePushProvider,
   registerSelfAttendancePushToken,
   unregisterSelfAttendancePushToken,
   sendPushToSelfAttendances,

@@ -135,6 +135,12 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
   assert.equal(appResult.body.summary.total_payable_days,29);
   assert.deepEqual((await client.query('SELECT * FROM self_attendance_records ORDER BY id')).rows,sourceBefore.rows,'Reports never modify stored history');
 
+  await client.query("INSERT INTO self_attendance_leave_requests(self_attendance_id,requested_date,status,leave_type) VALUES($1,'2026-09-14','approved','UNPAID')",[primaryId]);
+  const unpaidMonth=response();await app.getMonthlyAttendance({self_attendance:{self_attendance_id:primaryId},query:{month:'2026-09'}},unpaidMonth);
+  assert.equal(unpaidMonth.code,200);assert.equal(unpaidMonth.body.summary.total_unpaid_leave,1);assert.equal(unpaidMonth.body.summary.total_payable_days,29,'mobile monthly approved Leave adds no payable day');
+  assert.equal(unpaidMonth.body.data.find(r=>r.date==='2026-09-14').status,'leave-approved');
+  await client.query("DELETE FROM self_attendance_leave_requests WHERE self_attendance_id=$1 AND requested_date='2026-09-14'",[primaryId]);
+
   const middleware=load('../utils/selfAttendanceRecordsIdentity.js',{
     '../config/selfAttendanceRecordsIdentities':groups,'../config/db':pool,
   }).resolveAttendanceIdentity;

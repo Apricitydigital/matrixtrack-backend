@@ -6,7 +6,7 @@ ALTER TABLE self_attendance_leave_requests
 -- Keep existing decisions/history; redirect unresolved HO requests to HOD.
 WITH before AS MATERIALIZED (
   SELECT l.* FROM self_attendance_leave_requests l
-  WHERE l.status='pending' AND l.approval_stage IN ('pending_pm','pending_ho')
+  WHERE l.status='pending' AND l.approval_route<>'custom' AND l.approval_stage IN ('pending_pm','pending_ho')
   AND EXISTS(SELECT 1 FROM self_attendance_designation_assignments a JOIN designation d ON d.designation_id=a.designation_id
     WHERE a.self_attendance_id=l.self_attendance_id AND d.designation_name='HO Coordinator') FOR UPDATE
 ), changed AS (

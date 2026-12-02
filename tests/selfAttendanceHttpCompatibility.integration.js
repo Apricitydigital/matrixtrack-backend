@@ -27,7 +27,7 @@ function fixture(){
   '../controllers/selfAttendanceAuthController':obj(['login']),'../controllers/selfAttendanceOtpController':obj(['sendOtp','verifyOtp']),
   '../controllers/selfAttendanceRecordsController':obj(['punchIn','punchOut','getMonthlyAttendance','getTodayStatus','getProfile']),
   '../controllers/selfAttendanceLeaveController':obj(['getMyNotifications','markNotificationRead']),
-  '../controllers/selfAttendanceLeaveWorkflowController':obj(['requestLeave','getMyLeaveRequests','getBalance','getTeamRequests','review']),
+  '../controllers/selfAttendanceLeaveWorkflowController':obj(['requestLeave','getMyLeaveRequests','getBalance','getTeamRequests','review','getReviewCapabilities']),
   '../utils/selfAttendancePushService':{sendPushToSelfAttendances:async()=>{throw Error('Unexpected push');}},
   '../controllers/selfAttendancePushController':obj(['registerPushToken','unregisterPushToken']),
   '../controllers/selfAttendanceGeofenceController':obj(['getMyGeofenceStatus','submitSelfAttendanceGeofenceRequest']),

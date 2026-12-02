@@ -797,6 +797,7 @@ const getDateRangeAttendanceSummary = async (req, res) => {
         pe.city_id, pe.zone_id, pe.ward_id, pe.kothi_id,
         COUNT(pa.id) FILTER (WHERE pa.punch_in IS NOT NULL) AS attendance_count,
         COALESCE(leave_agg.leave_days, 0) AS leave_days,
+        COALESCE(leave_agg.unpaid_leave_days,0) AS unpaid_leave_days,
         leave_agg.latest_reviewer_name AS leave_reviewed_by_name,
         COUNT(pa.id) FILTER (
           WHERE pa.punch_in IS NOT NULL
@@ -832,6 +833,7 @@ const getDateRangeAttendanceSummary = async (req, res) => {
         -- Week off days: count calendar days in range that fall on the employee's configured week-off day numbers
         COALESCE(weekoff_agg.week_off_count, 0) AS week_off_days_count,
         weekoff_agg.payable_days AS calendar_payable_days,
+        weekoff_agg.absent_days AS calendar_absent_days,
 
         -- Holiday days: scoped by location and excluding configured week-offs
         COALESCE(holiday_agg.holiday_days, 0) AS holiday_days,
@@ -849,6 +851,7 @@ const getDateRangeAttendanceSummary = async (req, res) => {
       LEFT JOIN LATERAL (
         SELECT
           COUNT(*) FILTER (WHERE plr.status = 'approved') AS leave_days,
+          COUNT(*) FILTER (WHERE plr.status='approved' AND plr.leave_type='UNPAID') AS unpaid_leave_days,
           MAX(COALESCE((SELECT full_name FROM attendance_identity_profile_names WHERE id=plr.hod_reviewer_id),
           (SELECT full_name FROM attendance_identity_profile_names WHERE id=plr.ho_reviewer_id),
             (SELECT full_name FROM attendance_identity_profile_names WHERE id=plr.pm_reviewer_id),u.name)) AS latest_reviewer_name
@@ -861,7 +864,10 @@ const getDateRangeAttendanceSummary = async (req, res) => {
       LEFT JOIN LATERAL (
         SELECT
           COUNT(gs.d) FILTER (WHERE self_attendance_is_week_off(pe.id,gs.d::date)) AS week_off_count,
-          COUNT(gs.d) FILTER (WHERE ${reviewedPaidDaySql('pe.id','gs.d::date')}) AS payable_days
+          COUNT(gs.d) FILTER (WHERE ${reviewedPaidDaySql('pe.id','gs.d::date')}) AS payable_days,
+          COUNT(gs.d) FILTER (WHERE NOT ${reviewedPaidDaySql('pe.id','gs.d::date')} AND NOT EXISTS (
+            SELECT 1 FROM self_attendance_leave_requests unpaid WHERE unpaid.self_attendance_id=pe.id AND unpaid.requested_date=gs.d::date AND unpaid.status='approved' AND unpaid.leave_type='UNPAID'
+          )) AS absent_days
         FROM generate_series($${startParam}::date, $${endParam}::date, INTERVAL '1 day') AS gs(d)
       ) weekoff_agg ON TRUE
       LEFT JOIN LATERAL (
@@ -900,8 +906,8 @@ const getDateRangeAttendanceSummary = async (req, res) => {
                  sec_pe.sector_name
                ),
                z.zone_name, c.city_name,
-               leave_agg.leave_days, leave_agg.latest_reviewer_name,
-               weekoff_agg.week_off_count, weekoff_agg.payable_days, holiday_agg.holiday_days
+               leave_agg.leave_days, leave_agg.unpaid_leave_days, leave_agg.latest_reviewer_name,
+               weekoff_agg.week_off_count, weekoff_agg.payable_days, weekoff_agg.absent_days, holiday_agg.holiday_days
       ORDER BY ${attendanceBlockSql('pe.id')} ASC, (COUNT(pa.id) + COALESCE(leave_agg.leave_days, 0) + COALESCE(holiday_agg.holiday_days, 0)) DESC, pe.full_name ASC, pe.id ASC
       LIMIT $${startParam + 2} OFFSET $${startParam + 3}
     `;
@@ -936,16 +942,17 @@ const getDateRangeAttendanceSummary = async (req, res) => {
         const holidayDays     = parseInt(row.holiday_days || 0, 10);
         const workingDays     = parseInt(row.working_days || 0, 10);
         // Half day also counted as full for salary purposes (attendance_count = any punch-in)
-        const effectivePresent = attendanceDays + leaveDays;
+        const effectivePresent = attendanceDays + leaveDays - Number(row.unpaid_leave_days||0);
         const adjustedPresent  = effectivePresent + holidayDays;
         const payableDays = Number(row.calendar_payable_days || 0);
-        const absentDays = Math.max(totalRangeDays - payableDays, 0);
+        const absentDays = Number(row.calendar_absent_days||0);
         // Payable days include configured week off days as paid days.
 
         return {
           ...row,
           attendance_count:        attendanceDays,
           leave_days:              leaveDays,
+          unpaid_leave_days: Number(row.unpaid_leave_days||0),
           leave_reviewed_by_name:  row.leave_reviewed_by_name || null,
           completed_days:          completedDays,
           not_punched_out_days:    notPunchedOutDays,

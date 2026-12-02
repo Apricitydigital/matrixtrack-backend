@@ -17,3 +17,27 @@ The additive migration `20261015_self_attendance_leave_workflow.sql` is applied 
 API: existing self_attendance leave request/list/balance endpoints use the new workflow. Balance optionally takes `date=YYYY-MM-DD`. Team reviewers use `GET /api/self-attendance/leave/team-requests?status=pending&month=YYYY-MM` (month optional; latest 500) and `POST /api/self-attendance/leave/team-requests/:id/review` with `{decision:"allow"|"reject",note:"..."}`.
 
 Local verification: `node tests/selfAttendanceLeaveWorkflow.integration.js` uses isolated PGlite and no live connections. Run the punch-cutoff and team-attendance integration suites plus weekly-off verification with `--local-pg` for regression coverage.
+# Delegated leave allocation
+
+The Leave Management page links to **Leave Allocation**, also available under the Self Attendance sidebar. Its employee directory works independently of submitted leave requests. Users can search by name, code or mobile, and filter by city, zone and ward/site.
+
+In **Admin Management → Edit/Create Admin → Module Access → Self Attendance Leave Allocation**, choose **No Access**, **View Only** or **View & Edit**. The grant is stored as `self_attendance_leave_allocation` on canonical APIs (`professional_leave_allocation` for installed web clients). Existing custom admins receive no allocation grant automatically. The existing RBAC permission catalog supports the same view/write module for delegated supervisors. Owners and legacy unrestricted admins retain their access.
+
+The backend checks the module permission and the employee's assigned-city scope for directory, quota, history and save endpoints. Quota writes do not grant Week Off write access. A separate allocation page can be opened with allocation permission even when the user has no leave-management permission.
+
+The editor supports Casual, Medical and Paid quotas by month, quarter, half-year and year. Saving uses the existing allocation tables, so approved and pending requests continue to consume the same balance. A removed quota is actually removed; a leave type without configured allocation remains unavailable for requests. Zero is a valid quota. The page does not change leave-request approval routing.
+
+Changes are transactional and audited with before/after values and actor. Invalid/duplicate rows fail the entire save. An expected-values check blocks stale editors. Saving identical values preserves allocation metadata. Week Off and existing attendance/leave requests are preserved by quota-only saves.
+
+The additive `20261202_leave_allocation_permissions.sql` catalog migration is included in the existing startup migration runner. It registers view/write permissions without granting them to any account.
+
+
+## Employee hierarchy and multiple-date Leave (December 2, 2026)
+
+- `UNPAID` is displayed as **Leave**. It needs approval but has no allocation/quota. Approved Leave is visible separately from absence and earns no payable-day credit; Casual, Medical and Paid keep their existing quotas. Quarterly is a calendar quarter (3 months).
+- `POST /self-attendance/leave/request` accepts legacy `date` or `dates` (1-366 unique dates). All dates share a batch ID and approval snapshot. Each date checks its own period/quota, Week Off, duplicate requests and attendance; one conflict rolls back the entire batch, logs and notifications. Resubmitting a rejected date takes the latest mapping.
+- Admin **Leave Approval Hierarchy** (`/supervisor/professional-leave-hierarchy`) requires `self-attendance-leave-hierarchy` view/write. Custom admin/HR accounts are denied unless granted the module; directory and writes obey assigned city access. The editor searches active Self Attendance and regular employees with eligible app logins. First and final reviewers must differ and cannot be the requester. Existing site Project Head -> HO and HO -> HOD defaults remain until overridden.
+- Mappings are version checked, audited and apply to new requests. Pending reassignment requires a reason, preserves completed decisions and immediately revokes the replaced pending reviewer. Reset restores the site default for new requests. Existing requests keep their snapshots.
+- Delegated Self Attendance reviewers see Team Leave Requests in Workspace. Regular employee reviewers see the same inbox from Self Attendance; their authenticated employee ID is resolved server-side. Review permission is checked against the current pending snapshot and active account on every action. Designation/site checks still apply to default routes.
+- Review identity, notes and timestamps live in `approval_chain` and request logs; regular reviewers also record their user ID. Both account types receive push attempts after commit. Actual phone push delivery remains device/provider dependent.
+- Release the backend/migration and admin UI together, then release the app for multiple-date submission and delegated/regular approver inboxes. No production data was changed by the offline tests.

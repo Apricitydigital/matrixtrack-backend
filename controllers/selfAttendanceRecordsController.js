@@ -457,7 +457,7 @@ const punchIn = async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(409).json({
         success: false,
-        message: `You are on approved ${leaveCheck.rows[0].leave_type} leave for today.`,
+        message: `You are on approved ${leaveCheck.rows[0].leave_type==='UNPAID'?'Leave':leaveCheck.rows[0].leave_type+' leave'} for today.`,
       });
     }
 
@@ -663,7 +663,7 @@ const punchOut = async (req, res) => {
     if (leaveCheck.rows.length > 0) {
       return res.status(409).json({
         success: false,
-        message: `You are on approved ${leaveCheck.rows[0].leave_type} leave for today.`,
+        message: `You are on approved ${leaveCheck.rows[0].leave_type==='UNPAID'?'Leave':leaveCheck.rows[0].leave_type+' leave'} for today.`,
       });
     }
 
@@ -1043,7 +1043,7 @@ const getMonthlyAttendance = async (req, res) => {
 
     // A worked weekly off is paid once; leave/holiday overlap also counts once.
     const totalPayableDays = records.filter(r => r.date <= getTodayIST() &&
-      (r.is_weekly_off || r.holiday || ['present','half-day','leave-approved','holiday'].includes(r.status))).length;
+      (r.is_weekly_off || r.holiday || (['present','half-day','holiday'].includes(r.status)||(r.status==='leave-approved'&&r.leave?.leave_type!=='UNPAID')))).length;
     await ensureAttendanceBlockSchema();
     const attendanceAccess = await getAttendanceBlock(self_attendance_id);
 
@@ -1057,6 +1057,7 @@ const getMonthlyAttendance = async (req, res) => {
         total_half_day: totalHalfDay,
         total_absent: totalAbsent,
         total_leave_approved: totalLeaveApproved,
+        total_unpaid_leave:records.filter(r=>r.status==='leave-approved'&&r.leave?.leave_type==='UNPAID').length,
         total_leave_pending: totalLeavePending,
         total_leave_rejected: totalLeaveRejected,
         total_holiday: totalHoliday,

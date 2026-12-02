@@ -79,6 +79,9 @@ router.use("/self-attendance", selfAttendanceRoutes);
 router.use('/admin/self-attendance-holidays',require('./selfAttendanceHolidayRoutes'));
 router.use('/admin/self-attendance-employee-blocks',require('./selfAttendanceEmployeeBlockRoutes'));
 router.use('/admin/workforce-review',require('./workforceReviewRoutes'));
+router.use('/admin/self-attendance-leave-hierarchy',require('./selfAttendanceLeaveHierarchyRoutes'));
+router.use('/self-attendance/punchout-followups',require('./punchoutFollowupRoutes'));
+router.use('/admin/punchout-monitoring',require('./punchoutMonitoringRoutes'));
 router.use("/admin", selfAttendanceReportsRoutes);
 router.use("/admin", selfAttendanceGeofencingAdminRoutes);
 
