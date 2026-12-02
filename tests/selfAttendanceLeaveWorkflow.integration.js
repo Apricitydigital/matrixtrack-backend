@@ -209,6 +209,9 @@ async function main() {
        ('${id(13)}','2026-12-02','2026-12-02T10:00:00+05:30',NULL,FALSE);
       INSERT INTO self_attendance_records(self_attendance_id,date,attempted_punch_in) VALUES('${id(14)}','2026-12-02','2026-12-02T11:00:00+05:30');
       INSERT INTO self_attendance_records_blocks VALUES('${id(12)}',TRUE,'Verified attendance lock',NOW());`);
+    await db.query("INSERT INTO self_attendance_employees(id,full_name,emp_code,is_active,zone_id) VALUES($1,'Profile-only geography','GEO',TRUE,1)",[id(15)]);
+    const geographyFallback=await admin('/?search=Profile-only');assert.equal(geographyFallback.body.data[0].city_id,1);assert.equal(geographyFallback.body.data[0].zone_id,1);
+    assert.equal((await admin('/'+id(15)+'/history')).code,200,'directory and hierarchy detail share profile-zone city fallback');
     const storedAttendance=JSON.stringify((await db.query('SELECT * FROM self_attendance_records ORDER BY self_attendance_id,date')).rows);
     const duplicateList=await admin('/?search=Duplicate');assert.equal(duplicateList.code,200);assert.equal(duplicateList.body.data.length,3,'outside city ID is not exposed');
     const byAccount=new Map(duplicateList.body.data.map(p=>[p.id,p]));

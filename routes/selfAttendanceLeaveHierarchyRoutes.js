@@ -19,7 +19,7 @@ const scope=(req,action='view')=>getPermissionCityFilter(req,moduleName,action);
 async function visible(req,db=pool,action='view',lock=false){
  if(!/^[0-9a-f-]{36}$/i.test(req.params.id||''))h.fail('Invalid employee ID.');
  const row=(await db.query(`SELECT p.id,p.full_name,p.emp_code,p.is_active FROM self_attendance_employees p
-  LEFT JOIN wards w ON w.ward_id=p.kothi_id LEFT JOIN zones z ON z.zone_id=COALESCE(w.zone_id,(SELECT zone_id FROM sectors WHERE sector_id=w.sector_id))
+  LEFT JOIN wards w ON w.ward_id=p.kothi_id LEFT JOIN zones z ON z.zone_id=COALESCE(w.zone_id,(SELECT zone_id FROM sectors WHERE sector_id=w.sector_id),p.zone_id)
   WHERE p.id=$1 AND ($2::int[] IS NULL OR COALESCE(p.city_id,z.city_id)=ANY($2)) ${lock?'FOR UPDATE OF p':''}`,[req.params.id,scope(req,action)])).rows[0];
  if(!row)h.fail('Employee is outside your assigned city access.',404);return row;
 }
