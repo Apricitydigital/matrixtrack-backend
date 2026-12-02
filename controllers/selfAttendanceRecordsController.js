@@ -48,6 +48,18 @@ const getIstDateKey = (value = new Date()) => {
 
 const getTodayIST = () => getIstDateKey(new Date());
 
+// An accepted previous-day shift remains active until the 07:00 IST catch-up.
+// Keep the attendance date intact across midnight; never synthesize a punch-out.
+const findOpenShift = async (client, employeeId, today, lock = false) => {
+  const {rows}=await client.query(`SELECT id,date::text AS date,punch_in,punch_out,attempted_punch_in,punch_approval_status,punch_cutoff
+    FROM self_attendance_records WHERE self_attendance_id=$1 AND punch_in IS NOT NULL AND punch_out IS NULL
+      AND COALESCE(punch_approval_status,'accepted') NOT IN ('pending_pm','pending_ho','pending_hod','rejected')
+      AND punch_in<=$3::timestamptz
+      AND (date=$2::date OR (date=$2::date-1 AND ($3::timestamptz AT TIME ZONE 'Asia/Kolkata')::time<TIME '07:00'))
+    ORDER BY date DESC,punch_in DESC,id DESC LIMIT 1 ${lock?'FOR UPDATE':''}`,[employeeId,today,new Date().toISOString()]);
+  return rows[0]||null;
+};
+
 const livenessEnvNumber = (name, fallback) => {
   const parsed = Number(process.env[name]);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -474,6 +486,12 @@ const punchIn = async (req, res) => {
       return res.status(409).json({ success: false, message: 'You have already punched in today.' });
     }
 
+    const activeShift=await findOpenShift(client,self_attendance_id,today,true);
+    if(activeShift){
+      await client.query('ROLLBACK');
+      return res.status(409).json({success:false,code:'OPEN_SHIFT_EXISTS',message:'Complete punch-out for your open shift before starting another.',attendance_date:activeShift.date});
+    }
+
     // 2. Self Attendance geo-fence validation runs before any face/AWS work.
     const geofenceValidation = await validateSelfAttendanceGeofenceAccess({
       selfAttendanceId: self_attendance_id,
@@ -651,6 +669,10 @@ const punchOut = async (req, res) => {
     await ensureSelfAttendanceRecordsColumns(pool);
     await ensureSelfAttendanceLeaveSchema({ expirePending: false });
 
+    const activeShift=await findOpenShift(pool,self_attendance_id,today);
+    if(!activeShift)return res.status(409).json({success:false,message:'An accepted open punch-in is required before punch-out.'});
+    const attendanceDay=activeShift.date;
+
     const leaveCheck = await pool.query(
       `SELECT leave_type
        FROM self_attendance_leave_requests
@@ -658,18 +680,13 @@ const punchOut = async (req, res) => {
          AND requested_date = $2
          AND status = 'approved'
        LIMIT 1`,
-      [attendanceSourceIds(self_attendance_id), today]
+      [attendanceSourceIds(self_attendance_id), attendanceDay]
     );
     if (leaveCheck.rows.length > 0) {
       return res.status(409).json({
         success: false,
         message: `You are on approved ${leaveCheck.rows[0].leave_type==='UNPAID'?'Leave':leaveCheck.rows[0].leave_type+' leave'} for today.`,
       });
-    }
-
-    const openPunch = await pool.query('SELECT punch_in FROM self_attendance_records WHERE self_attendance_id=$1 AND date=$2 AND punch_out IS NULL', [self_attendance_id,today]);
-    if (!openPunch.rows.length || !openPunch.rows[0].punch_in) {
-      return res.status(409).json({success:false,message:'An accepted punch-in is required before punch-out.'});
     }
 
     // 1. Self Attendance geo-fence validation runs before any face/AWS work.
@@ -759,7 +776,7 @@ const punchOut = async (req, res) => {
 
     const punchOutPhotoKey = await uploadPunchPhotoIfPossible({
       selfAttendanceId: self_attendance_id,
-      dayKey: today,
+      dayKey: attendanceDay,
       type: 'punch-out',
       selfieBase64: selfie_base64
     });
@@ -772,7 +789,7 @@ const punchOut = async (req, res) => {
         punch_out_latitude = $3,
         punch_out_longitude = $4,
         punch_out_photo_url = COALESCE($5, punch_out_photo_url)
-      WHERE self_attendance_id = $1 AND date = $2 AND punch_out IS NULL AND punch_in IS NOT NULL
+      WHERE self_attendance_id = $1 AND date = $2 AND id=$6 AND punch_out IS NULL AND punch_in IS NOT NULL
       RETURNING punch_out, EXTRACT(EPOCH FROM (NOW() - punch_in)) / 3600 AS hours_worked
     `;
 
@@ -786,19 +803,25 @@ const punchOut = async (req, res) => {
       await client.query('ROLLBACK');
       return sendBlocked(res, finalBlock);
     }
+    const finalShift=await findOpenShift(client,self_attendance_id,today,true);
+    if(!finalShift || String(finalShift.id)!==String(activeShift.id)){
+      await client.query('ROLLBACK');
+      return res.status(409).json({success:false,message:'The open shift changed during verification. Refresh attendance and retry.'});
+    }
     const { rows } = await client.query(updateQuery, [
       self_attendance_id,
-      today,
+      attendanceDay,
       parseNumericCoordinate(latitude),
       parseNumericCoordinate(longitude),
-      punchOutPhotoKey
+      punchOutPhotoKey,
+      activeShift.id
     ]);
     await client.query('COMMIT');
 
     if (rows.length === 0) {
       return res.status(404).json({
         success: false,
-        message: 'No open punch-in record found for today. You may have already punched out.'
+        message: 'No open punch-in record found. You may have already punched out.'
       });
     }
 
@@ -813,6 +836,7 @@ const punchOut = async (req, res) => {
 
     res.json({
       success: true,
+      attendance_date: attendanceDay,
       punch_out_time: rows[0].punch_out,
       hours_worked: parseFloat(rows[0].hours_worked).toFixed(2)
     });
@@ -1108,9 +1132,13 @@ const getTodayStatus = async (req, res) => {
       [self_attendance_id, today]
     );
 
+    if(!attendanceResult.rows[0]?.punch_in){
+      const openShift=await findOpenShift(pool,self_attendance_id,today);
+      if(openShift)attendanceResult.rows=[openShift];
+    }
     if (attendanceResult.rows.length > 0) {
       const row = attendanceResult.rows[0];
-      const reviews=await loadPunchApprovals(pool,[self_attendance_id],today);
+      const reviews=await loadPunchApprovals(pool,[self_attendance_id],row.date);
       const hasPunchIn = Boolean(row.punch_in);
       const hasPunchOut = Boolean(row.punch_out);
       const status = row.punch_approval_status === 'rejected' ? 'punch-not-accepted' :
@@ -1121,6 +1149,8 @@ const getTodayStatus = async (req, res) => {
         success: true,
         data: {
           date: row.date,
+          current_date: today,
+          is_overnight_shift: row.date<today,
           punch_in: row.punch_in,
           punch_out: row.punch_out,
           attempted_punch_in: row.attempted_punch_in,
@@ -1128,7 +1158,7 @@ const getTodayStatus = async (req, res) => {
           punch_approval_status: row.punch_approval_status,
           punch_cutoff: row.punch_cutoff,
           cutoff_enforcement_enabled: featureSettings.enabled,
-          approval_progress: approvalProgress(row,reviews.get(self_attendance_id+today)),
+          approval_progress: approvalProgress(row,reviews.get(self_attendance_id+row.date)),
           status: attendanceAccess.is_attendance_blocked ? 'blocked' : status,
           attendance_status: status,
           ...attendanceAccess,
