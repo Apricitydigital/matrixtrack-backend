@@ -20,7 +20,7 @@ const mergeMigration=async()=>{
 };
 const filename=path.join(__dirname,'../routes/workforceReviewRoutes.js');
 const mocks={'../utils/employeeAliases':{ensureMergeSchema:mergeMigration},express:{Router:()=>router},'../config/db':pool,'../middleware/authMiddleware':(req,res,next)=>next(),
- '../middleware/cityScope':{attachCityScope:(req,res,next)=>{req.cityScope={all:![3,7].includes(req.user.user_id),ids:[1]};next();}},
+ '../middleware/cityScope':{attachCityScope:(req,res,next)=>{req.cityScope={all:![3,7,8].includes(req.user.user_id),ids:[1]};next();}},
  '../middleware/permissionMiddleware':{authorize:(_module,action)=>(req,res,next)=>req.reviewActor.user_id===4 || (req.reviewActor.user_id===3 && action==='write') ? res.status(403).json({message:'Forbidden'}) : next(),getPermissionCityFilter:req=>req.cityScope.all ? null : req.cityScope.ids},
  '../utils/userKothiAccess':{fetchUserKothiAccess:async()=>({ids:[10]})}};
 vm.runInNewContext('(function(require,module,__dirname){'+fs.readFileSync(filename,'utf8')+'})',{console,process})(name=>mocks[name] || require(require.resolve(name,{paths:[path.dirname(filename)]})),{exports:{}},path.dirname(filename));
@@ -56,6 +56,7 @@ const pro='11111111-1111-4111-8111-111111111111',pro2='22222222-2222-4222-8222-2
  await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261021_workforce_review.sql'),'utf8'));
  await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261023_non_duplicate_pairs.sql'),'utf8'));
  await db.query("INSERT INTO users(user_id,name,email,role,permissions,is_deleted) VALUES(7,'HumanMatrix HR','hr@humanmatrix.co.in','admin','{}',false)");
+ await db.query("INSERT INTO users(user_id,name,email,role,permissions,is_deleted) VALUES(8,'HR Executive','hrexecutive@humanmatrix.co.in','admin','{}',false)");
  await db.exec(`CREATE TABLE self_attendance_records_blocks(self_attendance_id UUID PRIMARY KEY REFERENCES self_attendance_employees(id) ON DELETE CASCADE,is_blocked BOOLEAN,reason TEXT,updated_at TIMESTAMPTZ);
  INSERT INTO self_attendance_records_blocks VALUES('${pro}',true,'Attendance review','2026-11-26T05:00:00Z');`);
  const dates={startDate:'2026-10-21',endDate:'2026-10-21'};
@@ -75,6 +76,7 @@ const pro='11111111-1111-4111-8111-111111111111',pro2='22222222-2222-4222-8222-2
  r=await call('get','/',{user:3,query:dates});assert.equal(r.data.total,3);assert.equal(r.data.canHardDelete,false);
   r=await call('get','/',{user:5,query:dates});assert.equal(r.code,200);assert.equal(r.data.canMerge,true);assert.equal(r.data.canHardDelete,false);assert.equal(r.data.canManageNonDuplicates,false);
   r=await call('get','/',{user:7,query:dates});assert.equal(r.code,200);assert.equal(r.data.canHardDelete,true);assert.equal(r.data.canManageNonDuplicates,true);assert.equal(r.data.total,3,'HR retains its city scope');
+  const executive=await call('get','/',{user:8,query:dates});assert.equal(executive.code,200);assert.equal(executive.data.canMerge,true);assert.equal(executive.data.canHardDelete,true);assert.equal(executive.data.canManageNonDuplicates,true);assert.equal(executive.data.total,3,'HR Executive retains assigned city scope');
   const blockedProfile=r.data.data.find(row=>row.id===pro);assert.equal(blockedProfile.is_attendance_blocked,true);assert.equal(new Date(blockedProfile.attendance_blocked_at).toISOString(),'2026-11-26T05:00:00.000Z');assert.equal(blockedProfile.status,'present','current block must not replace historical attendance');
   r=await call('get','/',{user:6,query:dates});assert.equal(r.code,200);assert.equal(r.data.canMerge,false,'an ordinary admin cannot self-grant merge access with permissions JSON');
  assert.equal((await call('post','/:kind/:id/issues',{user:3,params:{kind:'regular',id:'1'},body:{reason:'duplicate'}})).code,403);
@@ -85,6 +87,8 @@ const pro='11111111-1111-4111-8111-111111111111',pro2='22222222-2222-4222-8222-2
   assert.equal((await call('post','/:kind/:id/non-duplicate',{user:5,params,body:{otherKind:'self_attendance',otherId:pro2}})).code,403);
   assert.equal((await call('post','/:kind/:id/non-duplicate',{user:6,params,body:{otherKind:'self_attendance',otherId:pro2}})).code,403);
   assert.equal((await call('get','/:kind/:id/delete-preview',{user:7,params})).code,200);
+  assert.equal((await call('get','/:kind/:id/delete-preview',{user:8,params})).code,200);
+  assert.equal((await call('get','/:kind/:id/delete-preview',{user:8,params:{kind:'regular',id:'3'}})).code,404,'HR Executive cannot delete outside assigned cities');
   assert.equal((await call('post','/:kind/:id/non-duplicate',{user:7,params,body:{otherKind:'regular',otherId:'3'}})).code,404,'HR cannot mark a pair outside its city access');
   const details=await call('get','/:kind/:id/duplicates',{user:7,params,query:dates});assert.equal(details.code,200);assert.equal(details.data.employee.is_attendance_blocked,true);assert.equal(details.data.employee.attendance_block_reason,'Attendance review');
   const attendanceBeforeMark=(await db.query('SELECT * FROM self_attendance_records ORDER BY id')).rows;

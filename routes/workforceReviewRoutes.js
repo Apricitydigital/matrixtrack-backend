@@ -16,6 +16,7 @@ const mergeLocation=require('../utils/workforceMergeLocation');
 const {workforceBlockDetails}=require('../utils/workforceBlockDetails');
 const HR_MERGE_ADMIN_EMAIL='hr@apricitydigital.in';
 const HR_HARD_DELETE_ADMIN_EMAIL='hr@humanmatrix.co.in';
+const HR_EXECUTIVE_ADMIN_EMAIL='hrexecutive@humanmatrix.co.in';
 const fail = (message, status=400) => { throw Object.assign(new Error(message), { status }); };
 const wrap = fn => async (req,res,next) => { try { await fn(req,res,next); } catch(e) {
  console.error('[WorkforceReview]', e.message); res.status(e.status || 500).json({message:e.status ? e.message : 'Unable to load workforce review.',...(e.attendanceConflicts ? {attendanceConflicts:e.attendanceConflicts} : {})});
@@ -34,8 +35,8 @@ router.use(wrap(async (req,res,next) => {
  if(!user || user.is_deleted || !['admin','super_admin','superadmin'].includes(user.role) || p?.is_active===false) return res.status(403).json({message:'Active admin account required.'});
  const owners=[process.env.SUPER_ADMIN_EMAIL || 'mtadmin@apricitydigital.in',process.env.SUPER_ADMIN_DB_EMAIL || 'admin@gmail.com'];
   req.reviewOwner=['super_admin','superadmin'].includes(user.role) || p?.role_type==='super_admin' || owners.some(e=>e.trim().toLowerCase()===String(user.email).trim().toLowerCase());
-  req.reviewCanMerge=req.reviewOwner || [HR_MERGE_ADMIN_EMAIL,HR_HARD_DELETE_ADMIN_EMAIL].includes(String(user.email || '').trim().toLowerCase());
- req.reviewCanHardDelete=req.reviewOwner || String(user.email || '').trim().toLowerCase()===HR_HARD_DELETE_ADMIN_EMAIL;
+  req.reviewCanMerge=req.reviewOwner || [HR_MERGE_ADMIN_EMAIL,HR_HARD_DELETE_ADMIN_EMAIL,HR_EXECUTIVE_ADMIN_EMAIL].includes(String(user.email || '').trim().toLowerCase());
+ req.reviewCanHardDelete=req.reviewOwner || [HR_HARD_DELETE_ADMIN_EMAIL,HR_EXECUTIVE_ADMIN_EMAIL].includes(String(user.email || '').trim().toLowerCase());
  req.reviewCanManageNonDuplicates=req.reviewCanHardDelete;
  req.reviewActor=user; req.user={...req.user,user_id:user.user_id,role:'admin',permissions:p};
  next();
