@@ -173,9 +173,13 @@ async function main() {
     const employeeMigration=fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_employee_leave_hierarchy.sql'),'utf8');
     await db.exec(employeeMigration);await db.exec(employeeMigration);
     assert.equal((await db.query("SELECT COUNT(*)::int n FROM permissions WHERE module='self-attendance-leave-hierarchy'")).rows[0].n,2);
+    await db.exec(`ALTER TABLE zones ADD COLUMN zone_name TEXT;UPDATE zones SET zone_name='Zone '||zone_id;
+      ALTER TABLE self_attendance_records ADD COLUMN punch_out TIMESTAMPTZ,ADD COLUMN auto_punched_out BOOLEAN DEFAULT FALSE,ADD COLUMN out_address TEXT;
+      CREATE TABLE self_attendance_records_blocks(self_attendance_id UUID PRIMARY KEY,is_blocked BOOLEAN,reason TEXT,updated_at TIMESTAMPTZ DEFAULT NOW());`);
+    const blocks=load('../utils/selfAttendanceRecordsBlock.js',{fs,path,'../config/db':pool,'./selfAttendanceRecordsIdentity':require('../utils/selfAttendanceRecordsIdentity')});blocks.markAttendanceBlockSchemaReady();
     const express=require('express'),http=require('node:http'),{PassThrough}=require('node:stream');
     const permissions=load('../middleware/permissionMiddleware.js',{'../config/db':pool,'../utils/userCityAccess':{fetchUserCityAccess:async()=>({all:false,ids:[1]}),invalidateCityAccessCache(){}}});
-    const router=load('../routes/selfAttendanceLeaveHierarchyRoutes.js',{'express':express,'../config/db':pool,'../middleware/authMiddleware':(req,res,next)=>{req.user={user_id:Number(req.headers['x-user']),role:'admin'};next();},'../middleware/cityScope':{attachCityScope:(req,res,next)=>{req.cityScope={all:false,ids:[1]};next();}},'../middleware/permissionMiddleware':permissions,'../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},'../utils/leaveHierarchy':hierarchy,'../utils/selfAttendancePushService':{sendPushToSelfAttendances:pushStub}});
+    const router=load('../routes/selfAttendanceLeaveHierarchyRoutes.js',{'express':express,'../config/db':pool,'../middleware/authMiddleware':(req,res,next)=>{req.user={user_id:Number(req.headers['x-user']),role:'admin'};next();},'../middleware/cityScope':{attachCityScope:(req,res,next)=>{req.cityScope={all:false,ids:[1]};next();}},'../middleware/permissionMiddleware':permissions,'../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},'../utils/leaveHierarchy':hierarchy,'../utils/selfAttendanceRecordsBlock':blocks,'../utils/selfAttendancePushService':{sendPushToSelfAttendances:pushStub}});
     const app=express();app.use(express.json());app.use(router);
     const admin=(url,{method='GET',body,user=10}={})=>new Promise((resolve,reject)=>{
       const req=new http.IncomingMessage(new PassThrough());req.url=url;req.method=method;const bytes=body?Buffer.from(JSON.stringify(body)):null;req.headers={'x-user':String(user),...(bytes?{'content-type':'application/json','content-length':String(bytes.length)}:{})};
@@ -191,6 +195,34 @@ async function main() {
     for(const steps of [[selfPerson(1),regular],[regular,regular],[{kind:'regular',id:'999'},selfPerson(3)]])assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:null,steps}})).code,400);
     assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:null,steps:[regular,selfPerson(3)]}})).code,200);
     assert.equal((await admin(target,{method:'PUT',body:{expected_updated_at:null,steps:[selfPerson(2),selfPerson(3)]}})).code,409,'stale editor cannot overwrite mapping');
+    // Duplicate account display must use each stored ID, never phone/name matching.
+    await db.exec(`INSERT INTO zones VALUES(3,1,'Zone 3');INSERT INTO wards VALUES(3,'Third site',3,NULL);
+      INSERT INTO self_attendance_employees(id,full_name,emp_code,kothi_id,is_active,city_id,zone_id,mobile) VALUES
+       ('${id(11)}','Duplicate Ashu','ASHU',1,TRUE,1,1,'9000011111'),
+       ('${id(12)}','Duplicate Ashu','ASHU',3,TRUE,1,3,'9000011111'),
+       ('${id(13)}','Duplicate Ashu','ASHU',2,TRUE,2,2,'9000011111'),
+       ('${id(14)}','Duplicate Ashu','ASHU',1,FALSE,1,1,'9000011111');
+      INSERT INTO self_attendance_records(self_attendance_id,date,punch_in,punch_out,auto_punched_out) VALUES
+       ('${id(11)}','2026-11-29','2026-11-29T09:00:00+05:30','2026-11-30T07:00:00+05:30',TRUE),
+       ('${id(11)}','2026-11-30','2026-11-30T09:00:00+05:30','2026-11-30T17:00:00+05:30',FALSE),
+       ('${id(12)}','2026-12-01','2026-12-01T10:00:00+05:30','2026-12-02T07:00:00+05:30',TRUE),
+       ('${id(13)}','2026-12-02','2026-12-02T10:00:00+05:30',NULL,FALSE);
+      INSERT INTO self_attendance_records(self_attendance_id,date,attempted_punch_in) VALUES('${id(14)}','2026-12-02','2026-12-02T11:00:00+05:30');
+      INSERT INTO self_attendance_records_blocks VALUES('${id(12)}',TRUE,'Verified attendance lock',NOW());`);
+    const storedAttendance=JSON.stringify((await db.query('SELECT * FROM self_attendance_records ORDER BY self_attendance_id,date')).rows);
+    const duplicateList=await admin('/?search=Duplicate');assert.equal(duplicateList.code,200);assert.equal(duplicateList.body.data.length,3,'outside city ID is not exposed');
+    const byAccount=new Map(duplicateList.body.data.map(p=>[p.id,p]));
+    assert.equal(byAccount.get(id(11)).last_punch_in,'2026-11-30T03:30:00.000Z');assert.equal(byAccount.get(id(11)).last_punch_out_auto,false);
+    assert.equal(byAccount.get(id(12)).last_punch_in,'2026-12-01T04:30:00.000Z');assert.equal(byAccount.get(id(12)).last_punch_out_auto,true);assert.equal(byAccount.get(id(12)).is_attendance_blocked,true);assert.equal(byAccount.get(id(12)).attendance_block_reason,'Verified attendance lock');
+    assert.equal(byAccount.get(id(14)).last_punch_in,null,'failed attempts are not actual punches');assert.equal(byAccount.get(id(14)).is_active,false);
+    assert.equal(duplicateList.body.filters.cities.length,1);assert.equal(duplicateList.body.filters.cities[0].id,1);
+    assert.ok(duplicateList.body.filters.zones.some(z=>z.id===3));assert.ok(!duplicateList.body.filters.sites.some(w=>w.id===2));
+    assert.deepEqual((await admin('/?search=Duplicate&city_id=1&zone_id=3&site_id=3')).body.data.map(p=>p.id),[id(12)]);
+    assert.equal((await admin('/?search=Duplicate&city_id=2')).body.data.length,0);assert.equal((await admin('/?search=Duplicate&city_id=1&zone_id=2')).body.data.length,0);
+    assert.equal((await admin('/?search=does-not-exist')).body.filters.cities.length,1,'filter choices survive an empty search');
+    for(const query of ['city_id=-1','zone_id=1abc','site_id=2147483648'])assert.equal((await admin('/?'+query)).code,400);
+    assert.equal(JSON.stringify((await db.query('SELECT * FROM self_attendance_records ORDER BY self_attendance_id,date')).rows),storedAttendance,'directory reads never mutate stored attendance');
+    console.log('PASS: exact-account last punches, auto/manual labels, active/block state and city-scoped cascading hierarchy filters.');
     const batch=dates=>call('requestLeave',1,{body:{dates,leave_type:'UNPAID',reason:'Travel'}});
     const beforeBatch=Number((await db.query('SELECT COUNT(*) n FROM self_attendance_leave_requests')).rows[0].n);
     assert.equal((await batch(['2027-01-02','2027-01-03'])).code,400,'one week off fails whole batch');

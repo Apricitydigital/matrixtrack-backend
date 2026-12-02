@@ -4,6 +4,7 @@ const {attachCityScope}=require('../middleware/cityScope');
 const {authorize,getPermissionCityFilter}=require('../middleware/permissionMiddleware');
 const {ensureSelfAttendanceLeaveSchema}=require('../utils/selfAttendanceLeaveSchema');
 const h=require('../utils/leaveHierarchy');
+const {withAttendanceBlocks}=require('../utils/selfAttendanceRecordsBlock');
 const {sendPushToSelfAttendances}=require('../utils/selfAttendancePushService');
 const moduleName='self-attendance-leave-hierarchy';
 const wrap=fn=>async(req,res,next)=>{try{await fn(req,res,next);}catch(e){if(!e.status)console.error('[Leave hierarchy]',e.message);res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to manage leave approval hierarchy.'});}};
@@ -36,20 +37,39 @@ router.get('/approvers',authorize(moduleName,'view'),wrap(async(req,res)=>{
 }));
 router.get('/',authorize(moduleName,'view'),wrap(async(req,res)=>{
  const q=String(req.query.search||'').trim();if(q.length>100)h.fail('Search must be at most 100 characters.');
+ const ids={};for(const key of ['city_id','zone_id','site_id']){const value=String(req.query[key]||'');if(value&&(!/^\d+$/.test(value)||Number(value)<1||Number(value)>2147483647))h.fail('Invalid location filter.');ids[key]=value?Number(value):null;}
  const page=Math.max(1,Math.min(100000,parseInt(req.query.page,10)||1));
- const result=await pool.query(`SELECT p.id,p.full_name,p.emp_code,p.mobile,p.is_active,c.city_name,w.ward_name site_name,
-  m.steps custom_steps,m.updated_at::text mapping_version,COUNT(*) OVER()::int total
-  FROM self_attendance_employees p LEFT JOIN self_attendance_leave_hierarchies m ON m.self_attendance_id=p.id
-  LEFT JOIN wards w ON w.ward_id=p.kothi_id LEFT JOIN zones z ON z.zone_id=COALESCE(w.zone_id,(SELECT zone_id FROM sectors WHERE sector_id=w.sector_id))
-  LEFT JOIN cities c ON c.city_id=COALESCE(p.city_id,z.city_id)
+ const geography=`FROM self_attendance_employees p LEFT JOIN wards w ON w.ward_id=p.kothi_id
+  LEFT JOIN zones z ON z.zone_id=COALESCE(w.zone_id,(SELECT zone_id FROM sectors WHERE sector_id=w.sector_id),p.zone_id)
+  LEFT JOIN cities c ON c.city_id=COALESCE(p.city_id,z.city_id)`;
+ const allowed=scope(req);
+ // Location choices stay city-scoped and independent of search/page/selected filters.
+ const locations=(await pool.query(`SELECT DISTINCT COALESCE(p.city_id,z.city_id) city_id,c.city_name,z.zone_id,z.zone_name,w.ward_id site_id,w.ward_name site_name
+  ${geography} WHERE ($1::int[] IS NULL OR COALESCE(p.city_id,z.city_id)=ANY($1))`,[allowed])).rows;
+ const result=await pool.query(`WITH employee_page AS (
+  SELECT p.id,p.full_name,p.emp_code,p.mobile,p.is_active,COALESCE(p.city_id,z.city_id) city_id,c.city_name,z.zone_id,z.zone_name,w.ward_id site_id,w.ward_name site_name,
+   m.steps custom_steps,m.updated_at::text mapping_version,COUNT(*) OVER()::int total
+  ${geography} LEFT JOIN self_attendance_leave_hierarchies m ON m.self_attendance_id=p.id
   WHERE ($1::int[] IS NULL OR COALESCE(p.city_id,z.city_id)=ANY($1)) AND ($2='' OR p.full_name ILIKE '%'||$2||'%' OR p.emp_code ILIKE '%'||$2||'%' OR p.mobile ILIKE '%'||$2||'%')
-  ORDER BY p.full_name,p.id LIMIT 25 OFFSET $3`,[scope(req),q,(page-1)*25]);
- const data=await Promise.all(result.rows.map(async row=>{const defaults=await h.resolve(pool,row.id,{defaultOnly:true});let effective=defaults,error=null;
+   AND ($4::int IS NULL OR COALESCE(p.city_id,z.city_id)=$4) AND ($5::int IS NULL OR z.zone_id=$5) AND ($6::int IS NULL OR w.ward_id=$6)
+  ORDER BY p.full_name,p.id LIMIT 25 OFFSET $3
+ ) SELECT ep.*,last_punch.punch_in last_punch_in,last_punch.punch_out last_punch_out,COALESCE(last_punch.auto_punched_out,FALSE) last_punch_out_auto
+ FROM employee_page ep LEFT JOIN LATERAL (
+  SELECT a.punch_in,a.punch_out,COALESCE(a.auto_punched_out,FALSE) OR LOWER(COALESCE(a.out_address,'')) LIKE '%auto punch%' auto_punched_out
+  FROM self_attendance_records a WHERE a.self_attendance_id=ep.id AND a.punch_in IS NOT NULL
+  ORDER BY a.punch_in DESC,a.date DESC LIMIT 1
+ ) last_punch ON TRUE ORDER BY ep.full_name,ep.id`,[allowed,q,(page-1)*25,ids.city_id,ids.zone_id,ids.site_id]);
+ // Exact stored profile IDs above deliberately keep duplicate logins distinguishable.
+ // Block badges use the same reviewed-alias rules as employee punch enforcement.
+ const rows=await withAttendanceBlocks(result.rows);
+ const data=await Promise.all(rows.map(async row=>{const defaults=await h.resolve(pool,row.id,{defaultOnly:true});let effective=defaults,error=null;
   if(row.custom_steps)try{effective=await h.resolve(pool,row.id);}catch(e){if(!e.status)throw e;error=e.message;effective={mode:'custom',steps:row.custom_steps.map((p,i)=>({label:i?'Final approver':'First approver',approvers:[p]}))};}
   return {...row,default_chain:defaults,effective_chain:effective,mapping_error:error,ready:!error&&h.ready(effective)};
  }));
- const total=result.rows[0]?.total||0;res.json({success:true,data,pagination:{page,total,pages:Math.max(1,Math.ceil(total/25))}});
+ const unique=(key,name)=>[...new Map(locations.filter(p=>p[key]).map(p=>[p[key],{id:p[key],name:p[name],city_id:p.city_id,zone_id:p.zone_id}])).values()].sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
+ const total=result.rows[0]?.total||0;res.json({success:true,data,filters:{cities:unique('city_id','city_name'),zones:unique('zone_id','zone_name'),sites:unique('site_id','site_name')},pagination:{page,total,pages:Math.max(1,Math.ceil(total/25))}});
 }));
+
 async function save(req,res,reset){
  const data=await transaction(async c=>{
   const employee=await visible(req,c,'write',true);

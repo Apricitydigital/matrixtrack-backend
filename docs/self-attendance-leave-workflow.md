@@ -41,3 +41,10 @@ The additive `20261202_leave_allocation_permissions.sql` catalog migration is in
 - Delegated Self Attendance reviewers see Team Leave Requests in Workspace. Regular employee reviewers see the same inbox from Self Attendance; their authenticated employee ID is resolved server-side. Review permission is checked against the current pending snapshot and active account on every action. Designation/site checks still apply to default routes.
 - Review identity, notes and timestamps live in `approval_chain` and request logs; regular reviewers also record their user ID. Both account types receive push attempts after commit. Actual phone push delivery remains device/provider dependent.
 - Release the backend/migration and admin UI together, then release the app for multiple-date submission and delegated/regular approver inboxes. No production data was changed by the offline tests.
+
+
+### Hierarchy directory: attendance identity and geography
+
+The hierarchy directory returns exact stored-account `last_punch_in`, its `last_punch_out` and `last_punch_out_auto`. It does not combine punches by name, employee code or mobile, so duplicate accounts stay distinguishable. Failed attempts do not count as punch-ins. Full Account IDs are visible in the admin table. Block badges follow the existing attendance block/alias rules; inactive accounts display Blocked / Account inactive.
+
+`GET /admin/self-attendance-leave-hierarchy` accepts optional positive-integer `city_id`, `zone_id`, `site_id` filters, combined with employee search and pagination. It returns scoped City/Zone/Ward-Site choices independently of the current search so filters remain usable on empty results. Dependent frontend selections reset on parent changes. Recent punch queries run only for the paginated accounts; directory reads do not modify attendance. No schema migration or app update is required for this directory change; backend and admin frontend both need deployment.
