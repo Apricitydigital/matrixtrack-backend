@@ -44,6 +44,10 @@ const requireAdminOrSupervisor = (req, res, next) => {
 router.use(authenticateUser);
 router.use(attachCityScope);
 router.use(requireAdminOrSupervisor);
+const { createSiteRemarksHandler } = require('../utils/attendanceSiteRemarks');
+const siteRemarks = createSiteRemarksHandler(require('../config/db'), 'self');
+router.get('/self-attendance-records/site-remarks', authorize('self-attendance-records','view'), siteRemarks);
+router.put('/self-attendance-records/site-remarks', authorize('self-attendance-records','view'), siteRemarks);
 
 // Note: Mounted at /api/admin in index.js, so paths are relative to that.
 

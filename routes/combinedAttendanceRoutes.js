@@ -7,6 +7,7 @@ const {authorize,getPermissionCityFilter}=require('../middleware/permissionMiddl
 const {dateRange,reportQuery,normalizeReport}=require('../utils/combinedAttendance');
 const {checkReportBudget,reportFilters,intersect}=require('../utils/attendanceReportBudget');
 const {getSignedS3Url}=require('../utils/s3SelfPunch');
+const {enrichCombinedAttendanceResult}=require('../utils/combinedAttendanceEnrich');
 router.use(authenticate,attachKothiScope,attachCityScope,requireCityScope(),authorize('attendance_reports','view'));
 const selectType=(req,res,next)=>{
  req.reportEmployeeType=req.query.employeeType || req.body?.employeeType || 'all';
@@ -44,7 +45,7 @@ async function report(req,res) {
   // Photo signing does not need a database connection. Return it to the pool
   // before processing what may be thousands of photos in a range report.
   client.release();client=null;
-  const result=normalizeReport(rows);
+  const result=await enrichCombinedAttendanceResult(pool,normalizeReport(rows),range);
   await require('../utils/attendanceImageAccess').addAttendanceImageTokens(result.records);
   await require('../utils/supervisorAttendancePhotos').signSupervisorAttendancePhotos(result.records,pool,getSignedS3Url);
   // Sign only actual punch photos, in bounded batches; no regular-image endpoint

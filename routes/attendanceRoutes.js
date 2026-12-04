@@ -39,6 +39,11 @@ const normalizeDateInput = (raw) => {
 };
 
 router.use(authenticate, attachKothiScope, attachCityScope, requireCityScope());
+const { authorize } = require('../middleware/permissionMiddleware');
+const { createSiteRemarksHandler } = require('../utils/attendanceSiteRemarks');
+const siteRemarks = createSiteRemarksHandler(pool, 'regular');
+router.get('/site-remarks', authorize('attendance-reports','view'), siteRemarks);
+router.put('/site-remarks', authorize('attendance-reports','view'), siteRemarks);
 
 // 🟢 Fetch attendance report for a specific date or date range
 const handleAttendanceReport = async (req, res) => {

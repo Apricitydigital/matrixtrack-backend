@@ -929,6 +929,13 @@ const getDateRangeAttendanceSummary = async (req, res) => {
     ]);
 
     const total = parseInt(countResult.rows?.[0]?.total || 0, 10);
+    if (req.query.include_export === 'true') {
+      const days = (Date.parse(dateRange.endDate)-Date.parse(dateRange.startDate))/86400000+1;
+      if (days > 366 || days * dataResult.rows.length > 50000)
+        return res.status(400).json({success:false,message:'Choose a shorter range or smaller export page (maximum 50,000 employee-days per page).'});
+      const { enrichSelfAttendanceExport } = require('../utils/selfAttendanceExportData');
+      dataResult.rows = await enrichSelfAttendanceExport(pool,dataResult.rows,dateRange.startDate,dateRange.endDate);
+    }
 
     res.json({
       success: true,
@@ -1030,7 +1037,7 @@ const getDateRangeAttendanceDetails = async (req, res) => {
         pe.id AS self_attendance_id,
         pe.full_name,
         pe.emp_code,
-        cd.date,
+        cd.date::text AS date,
         self_attendance_is_week_off(pe.id,cd.date) AS is_weekly_off,
         EXISTS(SELECT 1 FROM self_attendance_holidays h WHERE h.holiday_date=cd.date AND h.city_id=pe.city_id
           AND (h.zone_id IS NULL OR h.zone_id=pe.zone_id) AND (h.ward_id IS NULL OR h.ward_id=pe.ward_id) AND (h.kothi_id IS NULL OR h.kothi_id=pe.kothi_id)) AS is_holiday,

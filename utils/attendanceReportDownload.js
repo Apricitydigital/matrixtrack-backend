@@ -12,14 +12,114 @@ const SUPPORTED_GROUPINGS = new Set([
 ]);
 
 const ExcelJS = require('exceljs');
+const { readableAadhaar } = require('./selfAttendanceExportData');
 
-const buildExcelDocument = async (rows, headers, summaryRowData = null) => {
+const formatSiteReportSheet = (sheet, headers, rows, summaryRowData, siteMeta) => {
+  sheet.addRow([siteMeta.title || 'Attendance Report']);
+  sheet.mergeCells(1, 1, 1, headers.length);
+  sheet.addRow([`Site Name: ${siteMeta.siteName}`]);
+  sheet.mergeCells(2, 1, 2, headers.length);
+  sheet.addRow([`Attendance Duration: ${siteMeta.startDate} – ${siteMeta.endDate}`]);
+  sheet.mergeCells(3, 1, 3, headers.length);
+  sheet.addRow([
+    'P: Present | A: Absent | CL: Casual Leave | SL: Sick / Medical Leave | PL: Paid Leave | L: Leave | WO: Weekly Off | H: Holiday. Times: IST.',
+  ]);
+  sheet.mergeCells(4, 1, 4, headers.length);
+  sheet.addRow(headers.map((h) => h.label || h.key));
+
+  if (rows?.length) {
+    rows.forEach((row) => {
+      const values = headers.map((header) => {
+        let rawValue =
+          typeof header.formatter === 'function'
+            ? header.formatter(row[header.key], row)
+            : row[header.key];
+        if (typeof rawValue === 'string') {
+          if (rawValue.startsWith('="') && rawValue.endsWith('"')) {
+            rawValue = rawValue.substring(2, rawValue.length - 1);
+          } else if (rawValue.startsWith('=HYPERLINK("')) {
+            const urlMatch = rawValue.match(/=HYPERLINK\("([^"]+)",\s*"([^"]+)"\)/);
+            if (urlMatch) {
+              rawValue = { text: urlMatch[2], hyperlink: urlMatch[1] };
+            }
+          }
+        }
+        return rawValue ?? '';
+      });
+      const addedRow = sheet.addRow(values);
+      headers.forEach((header, idx) => {
+        const cell = addedRow.getCell(idx + 1);
+        if (cell.value && cell.value.hyperlink) {
+          cell.font = { color: { argb: '0563C1' }, underline: true };
+        }
+      });
+    });
+
+    if (summaryRowData) {
+      sheet.addRow([]);
+      const summaryRow = sheet.addRow(headers.map((h) => summaryRowData[h.key] ?? ''));
+      summaryRow.font = { bold: true };
+      summaryRow.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F7FF' } };
+        cell.border = { top: { style: 'thin' }, bottom: { style: 'double' } };
+      });
+    }
+  }
+
+  sheet.getRow(1).font = { name: 'Calibri', size: 14, bold: true };
+  sheet.getRow(1).height = 26;
+  sheet.getRow(4).height = 28;
+  sheet.getRow(4).alignment = { wrapText: true, vertical: 'middle' };
+  const headerRow = sheet.getRow(5);
+  headerRow.height = 30;
+  headerRow.eachCell((cell) => {
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    cell.alignment = { wrapText: true, vertical: 'middle', horizontal: 'left' };
+  });
+  sheet.views = [{ state: 'frozen', ySplit: 5 }];
+  sheet.autoFilter = { from: { row: 5, column: 1 }, to: { row: 5, column: headers.length } };
+  sheet.columns.forEach((col, i) => {
+    const label = String(headers[i]?.label || headers[i]?.key || '');
+    col.width = label.includes('Remarks')
+      ? 45
+      : label === 'Employee Name' || label === 'Site Name'
+      ? 28
+      : /^\d{1,2}$/.test(label)
+      ? 8
+      : 18;
+    if (['Emp Code', 'Employee Code', 'Aadhaar Number', 'Contact No.'].includes(label)) {
+      col.numFmt = '@';
+    }
+  });
+  sheet.pageSetup = {
+    orientation: 'landscape',
+    paperSize: 9,
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    printTitlesRow: '1:5',
+  };
+};
+
+const buildExcelDocument = async (rows, headers, summaryRowData = null, siteMeta = null) => {
   if (!headers?.length) {
     throw new Error("Headers are required");
   }
 
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Report");
+  if (siteMeta) {
+    formatSiteReportSheet(sheet, headers, rows, summaryRowData, siteMeta);
+    if (Array.isArray(siteMeta.dailyRows) && siteMeta.dailyHeaders?.length) {
+      const dailySheet = workbook.addWorksheet("Daily Details");
+      formatSiteReportSheet(dailySheet, siteMeta.dailyHeaders, siteMeta.dailyRows, null, {
+        ...siteMeta,
+        title: `${siteMeta.title || 'Attendance Report'} – Daily Details`,
+      });
+    }
+    return await workbook.xlsx.writeBuffer();
+  }
 
   sheet.columns = headers.map(header => ({
     header: header.label || header.key,
@@ -427,12 +527,16 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       { key: "sr_no", label: "Sr No." },
       { key: "attendance_date", label: "Date" },
       { key: "zone_name", label: "Zone", formatter: (val) => val || "-" },
-      { key: "ward_name", label: "Ward", formatter: (val) => val || "-" },
+      { key: "ward_name", label: "Site Name", formatter: (val) => val || "-" },
       { key: "department_name", label: "Department", formatter: (val) => val || "-" },
       { key: "designation_name", label: "Designation", formatter: (val) => val || "-" },
       { key: "employee_name", label: "Employee Name", formatter: (val) => val || "-" },
       { key: "aadhaar_number", label: "Aadhaar Number", formatter: (val) => val || "-" },
       { key: "leave_type", label: "Leave Type", formatter: (val) => val || "-" },
+      { key: "weekly_off_label", label: "Weekly Off", formatter: (val) => val || "-" },
+      { key: "holiday_label", label: "Holiday", formatter: (val) => val || "-" },
+      { key: "site_remark", label: "Site In-charge Remarks", formatter: (val) => val || "-" },
+      { key: "site_remark_by", label: "Remark Entered By", formatter: (val) => val || "-" },
       { key: "emp_code", label: "Emp Code", formatter: (val) => val ? `="${val}"` : "-" },
       { key: "contact_no", label: "Contact No.", formatter: (val) => val ? `="${val}"` : "-" },
       { key: "punch_in_time", label: "Punch In Time", formatter: (val) => val || "-" },
@@ -795,6 +899,8 @@ const createAttendanceDownloadHandler =
         }
 
         let allRows;
+        let rawDailyRowsForMeta = null;
+        let siteMetaRange = null;
 
         if (
           requestedGrouping === "detail" ||
@@ -974,7 +1080,66 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
           console.log("attendanceDateCondition:", attendanceDateCondition);
           console.log("QUERY:", unifiedQuery);
           const unifiedResult = await pool.query(unifiedQuery, detailParams);
-          allRows = unifiedResult.rows;
+          allRows = (unifiedResult.rows || []).map((row) => ({
+            ...row,
+            aadhaar_number: readableAadhaar(row.aadhaar_number),
+          }));
+
+          const remarksByKey = new Map();
+          const remarksByEmployee = new Map();
+          if (allRows.length) {
+            try {
+              const capRes = await pool.query("SELECT to_regclass('attendance_site_remarks') IS NOT NULL AS ready");
+              if (capRes.rows?.[0]?.ready) {
+                const empIds = [...new Set(allRows.map((r) => String(r.emp_id || '')).filter(Boolean))];
+                const rStart = startDate || targetDate;
+                const rEnd = endDate || targetDate;
+                if (empIds.length) {
+                  const remarkRes = await pool.query(
+                    `SELECT r.employee_id, r.attendance_date::text AS date, r.remark, u.name AS remark_by
+                     FROM attendance_site_remarks r
+                     LEFT JOIN users u ON u.user_id = r.updated_by
+                     WHERE r.employee_kind = 'regular'
+                       AND r.employee_id = ANY($1::text[])
+                       AND r.attendance_date BETWEEN $2::date AND $3::date
+                     ORDER BY r.attendance_date`,
+                    [empIds, rStart, rEnd]
+                  );
+                  for (const rm of remarkRes.rows || []) {
+                    const key = `${rm.employee_id}:${rm.date}`;
+                    remarksByKey.set(key, { remark: rm.remark || '', remark_by: rm.remark_by || '' });
+                    if (rm.remark) {
+                      if (!remarksByEmployee.has(rm.employee_id)) remarksByEmployee.set(rm.employee_id, []);
+                      remarksByEmployee.get(rm.employee_id).push(`${rm.date}: ${rm.remark}`);
+                    }
+                  }
+                }
+              }
+            } catch (_) {
+              // Ignore optional remarks lookup in minimal unit-test mocks.
+            }
+          }
+
+          allRows = allRows.map((row) => {
+            const iso = /^\d{2}-\d{2}-\d{4}$/.test(String(row.attendance_date || ''))
+              ? row.attendance_date.split('-').reverse().join('-')
+              : /^\d{4}-\d{2}-\d{2}$/.test(String(row.date || ''))
+              ? String(row.date)
+              : row.date
+              ? new Date(row.date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+              : '';
+            const rm = remarksByKey.get(`${row.emp_id}:${iso}`);
+            const leaveUpper = String(row.leave_type || '').toUpperCase();
+            return {
+              ...row,
+              weekly_off_label: leaveUpper === 'WEEKLY_OFF' || leaveUpper === 'WO' ? 'Weekly Off' : '',
+              holiday_label: leaveUpper === 'HOLIDAY' || leaveUpper === 'H' ? 'Holiday' : '',
+              site_remark: rm?.remark || '',
+              site_remark_by: rm?.remark_by || '',
+            };
+          });
+
+          const rawDailyRows = allRows.slice();
           if (requestedGrouping === "simple") {
 
             const employeeMap = new Map();
@@ -994,6 +1159,7 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
                   kothi_name: row.ward_name,
                   zone_name: row.zone_name,
                   employee_type: row.designation_name,
+                  site_remarks: (remarksByEmployee.get(String(empId)) || []).join('\n'),
 
                   days: {},
                   summary: {}
@@ -1002,17 +1168,13 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
 
               const emp = employeeMap.get(empId);
 
-              // const dateKey = new Date(row.date)
-              //   .toISOString()
-              //   .split("T")[0];
               const dateKey = row.attendance_date;
 
               let status = "A";
 
               if (row.leave_type) {
-
-                status = row.leave_type;
-
+                const upperLeave = String(row.leave_type).toUpperCase();
+                status = ({ SLML: 'SL', ML: 'SL', CASUAL: 'CL', MEDICAL: 'SL', SICK: 'SL', WEEKLY_OFF: 'WO', HOLIDAY: 'H' })[upperLeave] || upperLeave;
               } else if (
                 row.punch_in_time &&
                 row.punch_in_time !== "-"
@@ -1082,17 +1244,12 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
             const allDates = [];
 
             if (startDate && endDate) {
-              let current = new Date(startDate);
-              const last = new Date(endDate);
-
-              while (current <= last) {
-                const dd = String(current.getDate()).padStart(2, "0");
-                const mm = String(current.getMonth() + 1).padStart(2, "0");
-                const yyyy = current.getFullYear();
-
+              for (let ms = Date.parse(`${startDate}T00:00:00Z`), lastMs = Date.parse(`${endDate}T00:00:00Z`); ms <= lastMs; ms += 86400000) {
+                const current = new Date(ms);
+                const dd = String(current.getUTCDate()).padStart(2, "0");
+                const mm = String(current.getUTCMonth() + 1).padStart(2, "0");
+                const yyyy = current.getUTCFullYear();
                 allDates.push(`${dd}-${mm}-${yyyy}`);
-
-                current.setDate(current.getDate() + 1);
               }
             } else {
               const uniqueDates = [...new Set(allRows.map(r => r.attendance_date).filter(Boolean))].sort();
@@ -1105,28 +1262,33 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
               P: row.summary?.P || 0,
               A: row.summary?.A || 0,
               CL: row.summary?.CL || 0,
+              SL: row.summary?.SL || 0,
               EL: row.summary?.EL || 0,
-              ML: row.summary?.ML || 0,
               WO: row.summary?.WO || 0,
+              H: row.summary?.H || 0,
 
               TOTAL: allDates.length
             }));
             const leaveTypes = [
-              ...new Set(
-                allRows.flatMap(r => Object.keys(r.summary || {}))
-              )
+              ...new Set([
+                'CL',
+                'SL',
+                'WO',
+                'H',
+                ...allRows.flatMap(r => Object.keys(r.summary || {}))
+              ])
             ]
               .filter(k => !["P", "A"].includes(k))
               .sort();
 
             groupConfig.csvHeaders = [
               { key: "sr_no", label: "Sr No." },
+              { key: "kothi_name", label: "Site Name" },
               { key: "emp_code", label: "Employee Code" },
               { key: "employee_name", label: "Employee Name" },
+              { key: "employee_type", label: "Designation" },
               { key: "aadhaar_number", label: "Aadhaar Number" },
-              { key: "kothi_name", label: "Kothi" },
               { key: "zone_name", label: "Zone" },
-              { key: "employee_type", label: "Employee Type" },
 
               ...allDates.map(date => ({
                 key: date,
@@ -1155,9 +1317,19 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
                 key: "TOTAL",
                 label: "TOTAL",
                 formatter: () => allDates.length
+              },
+              {
+                key: "site_remarks",
+                label: "Site In-charge Remarks",
+                formatter: (val) => val || ""
               }
             ];
+            rawDailyRowsForMeta = rawDailyRows;
           }
+          siteMetaRange = {
+            startDate: startDate || targetDate,
+            endDate: endDate || targetDate,
+          };
         } else {
           const selectClause =
             typeof groupConfig.select === "function"
@@ -1269,7 +1441,30 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
           });
         }
 
-        const excelBuffer = await buildExcelDocument(allRows, headers, summaryRowData);
+        let siteMeta = null;
+        if (requestedGrouping === "detail" || requestedGrouping === "simple") {
+          const siteNames = [...new Set(allRows.map((r) => r.ward_name || r.kothi_name).filter(Boolean))];
+          const siteName = siteNames.length === 1
+            ? siteNames[0]
+            : siteNames.length > 1
+            ? `Multiple sites (${siteNames.length})`
+            : payload.ward_name || 'All sites';
+          const rangeInfo = siteMetaRange || {};
+          siteMeta = {
+            title: requestedGrouping === "simple" ? "Attendance Report – Site Summary" : "Attendance Report – Site Attendance",
+            siteName,
+            startDate: rangeInfo.startDate || payload.start_date || payload.startDate || payload.date || "-",
+            endDate: rangeInfo.endDate || payload.end_date || payload.endDate || payload.date || "-",
+            ...(requestedGrouping === "simple" && Array.isArray(rawDailyRowsForMeta)
+              ? {
+                  dailyHeaders: groupingConfigs.detail.csvHeaders({ locationExpression, baseUrl }),
+                  dailyRows: rawDailyRowsForMeta,
+                }
+              : {}),
+          };
+        }
+
+        const excelBuffer = await buildExcelDocument(allRows, headers, summaryRowData, siteMeta);
         const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
         const filename = `attendance-${groupConfig.filenameSuffix}-report-${timestamp}.xlsx`;
 
