@@ -10,7 +10,8 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
   await client.query(`ALTER TABLE self_attendance_leave_requests ADD COLUMN IF NOT EXISTS reason TEXT;
     ALTER TABLE self_attendance_holidays ADD COLUMN IF NOT EXISTS holiday_name TEXT, ADD COLUMN IF NOT EXISTS description TEXT;`);
   const { primaryId, profileIds } = groups[0];
-  const [, olderId, emptyId] = profileIds;
+  const [, olderId] = profileIds;
+  const secondaryId = profileIds[2] || olderId;
   const stranger = '00000000-0000-4000-8000-000000000090';
   const sharedEmailOther = '00000000-0000-4000-8000-000000000091';
   const load = (file, dependencies) => {
@@ -88,7 +89,7 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
     const result=await run(reports,'getDateRangeAttendanceSummary',{self_attendance_id:primaryId,start_date:`2026-${month}-01`,end_date:`2026-${month}-${month==='08'?'31':'20'}`});
     assert.equal(result.data[0].attendance_count,expected,'Other months preserve history');
   }
-  const details=(await run(reports,'getDateRangeAttendanceDetails',{...range,self_attendance_id:emptyId})).data;
+  const details=(await run(reports,'getDateRangeAttendanceDetails',{...range,self_attendance_id:secondaryId})).data;
   assert.equal(details.records.length,30);
   assert.equal(details.attendance_days,29);
   assert.equal(details.payable_days,29);
@@ -96,8 +97,8 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
   assert.equal(month.data.filter(r=>r.status==='present').length,28);
   assert.equal(month.data.filter(r=>r.status==='half-day').length,1);
   assert.equal(month.data.filter(r=>r.status==='absent').length,1);
-  assert.equal((await run(reports,'getAttendanceList',{self_attendance_id:emptyId,date:'2026-09-01'})).data[0].self_attendance_id,primaryId);
-  const dashboard=await run(reports,'getAttendanceSummary',{self_attendance_id:emptyId,...range});
+  assert.equal((await run(reports,'getAttendanceList',{self_attendance_id:secondaryId,date:'2026-09-01'})).data[0].self_attendance_id,primaryId);
+  const dashboard=await run(reports,'getAttendanceSummary',{self_attendance_id:secondaryId,...range});
   assert.equal(dashboard.data.total_self_attendances,1);
   assert.equal(dashboard.data.total_present_days,29);
   const employeeList=await run(reports,'getEmployeesList',{search:'Manisha'});
@@ -156,7 +157,7 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
   await client.query(`INSERT INTO self_attendance_records(self_attendance_id,date,punch_in,punch_approval_status)
     VALUES($1,(NOW() AT TIME ZONE 'Asia/Kolkata')::date,NOW(),'accepted')`,[olderId]);
   for(const endpoint of ['/attendance/status','/attendance/punch-out']) {
-    const req={self_attendance:{self_attendance_id:emptyId},route:{path:endpoint}};
+    const req={self_attendance:{self_attendance_id:profileIds[2] || primaryId},route:{path:endpoint}};
     await middleware(req,response(),()=>{});
     assert.equal(req.self_attendance.self_attendance_id,olderId,'An existing session can still punch out on its original source row');
   }
@@ -167,15 +168,15 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
   await client.query(`INSERT INTO self_attendance_records(self_attendance_id,date,punch_in,punch_approval_status)
     VALUES($1,'2026-09-01','2026-09-01T09:00:00+05:30','accepted')`,[primaryId]);
   const conflict=response();let conflictNext=false;
-  await middleware({self_attendance:{self_attendance_id:emptyId},route:{path:'/attendance/punch-in'}},conflict,()=>{conflictNext=true;});
+  await middleware({self_attendance:{self_attendance_id:secondaryId},route:{path:'/attendance/punch-in'}},conflict,()=>{conflictNext=true;});
   assert.equal(conflictNext,false);assert.equal(conflict.code,409,'Historical conflicts fail closed for reviewed attendance calls');
   const rawConflicts=await client.query(identity.withAttendanceIdentity('SELECT * FROM self_attendance_employees WHERE full_name=$1'),['Manisha Dakwani']);
-  assert.equal(rawConflicts.rows.length,3,'Conflicting groups remain separate rather than silently picking a source row');
+  assert.equal(rawConflicts.rows.length,profileIds.length,'Conflicting groups remain separate rather than silently picking a source row');
   await client.query(`DELETE FROM self_attendance_records WHERE self_attendance_id=$1 AND date='2026-09-01'`,[primaryId]);
-  await client.query('UPDATE self_attendance_employees SET city_id=2 WHERE id=$1',[emptyId]);
-  const moved=response();await middleware({self_attendance:{self_attendance_id:emptyId}},moved,()=>assert.fail('Moved aliases must not grant primary access'));
+  await client.query('UPDATE self_attendance_employees SET city_id=2 WHERE id=$1',[secondaryId]);
+  const moved=response();await middleware({self_attendance:{self_attendance_id:secondaryId}},moved,()=>assert.fail('Moved aliases must not grant primary access'));
   assert.equal(moved.code,409);
-  await client.query('UPDATE self_attendance_employees SET city_id=1 WHERE id=$1',[emptyId]);
+  await client.query('UPDATE self_attendance_employees SET city_id=1 WHERE id=$1',[secondaryId]);
   assert.throws(()=>identity.withAttendanceIdentity('UPDATE self_attendance_records SET punch_in=NOW()'),/read-only/);
   // Exercise the real block reads together with both actual report controllers.
   // The enclosing test already owns a transaction; initialize only this fixture's

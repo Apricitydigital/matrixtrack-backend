@@ -111,10 +111,10 @@ async function main() {
     assert.equal((await change(2, profileIds[1], true)).code, 200, 'block through a reviewed alias');
     for (const id of profileIds) assert.equal((await blocks.getAttendanceBlock(id)).is_attendance_blocked, true);
     assert.equal((await run('get', '/:id/history', 2, { params: { id: primaryId } })).body.data.length, 1, 'all aliases share the action history');
-    await query('UPDATE self_attendance_employees SET city_id=2 WHERE id=$1', [profileIds[2]]);
+    await query('UPDATE self_attendance_employees SET city_id=2 WHERE id=$1', [profileIds.at(-1)]);
     assert.equal((await change(2, primaryId, false)).code, 403, 'linked cities are checked before any mutation');
     for (const id of profileIds) assert.equal((await blocks.getAttendanceBlock(id)).is_attendance_blocked, true);
-    await query('UPDATE self_attendance_employees SET city_id=1 WHERE id=$1', [profileIds[2]]);
+    await query('UPDATE self_attendance_employees SET city_id=1 WHERE id=$1', [profileIds.at(-1)]);
     assert.equal((await change(2, primaryId, false)).code, 200);
     // Permission revocation is read from the DB even with an existing token.
     await query(`UPDATE users SET permissions='{"modules":{"self_attendance_employee_block":"view"}}' WHERE user_id=2`);

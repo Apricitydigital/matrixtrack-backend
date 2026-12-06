@@ -77,7 +77,7 @@ async function main(){
   const readOnly=(await client.query('SHOW transaction_read_only')).rows[0].transaction_read_only;
   assert.equal(readOnly,'on');
   const eligible=(await client.query(`WITH ${identity.linksSql} SELECT * FROM attendance_identity_links`)).rows;
-  assert.equal(eligible.length,3,'Reviewed live group is no longer eligible; do not deploy until reviewed');
+  assert.equal(eligible.length,profileIds.length,'Reviewed live group is no longer eligible; do not deploy until reviewed');
   const snapshot=(await client.query(`SELECT COUNT(*) AS n,md5(string_agg(md5(row_to_json(a)::text),'' ORDER BY a.id)) AS checksum
     FROM self_attendance_records a WHERE self_attendance_id=ANY($1::uuid[])`,[profileIds])).rows[0];
   const city=(await client.query('SELECT city_id FROM self_attendance_employees WHERE id=$1',[primaryId])).rows[0].city_id;
@@ -147,7 +147,7 @@ async function main(){
     comparison_city_id:city,unchanged_other_september_report_rows_in_city:unaffected(newAll.data).length,
     baseline_ms:baselineMs,corrected_ms:projectedMs,manisha_web_punch_dates:mapped[0].attendance_count,
     manisha_app:res.body.summary,manisha_source_records_unchanged:true,
-    verified:['all three profile-specific links','old employee code search','September details and monthly','August and October history']},null,2));
+    verified:['all reviewed profile-specific links','old employee code search','September details and monthly','August and October history']},null,2));
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{
   await client.query('ROLLBACK').catch(()=>{});await client.end().catch(()=>{});await require('../config/db').end();

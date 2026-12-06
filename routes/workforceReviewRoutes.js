@@ -383,6 +383,7 @@ router.delete('/:kind/:id',hardDeleteOnly,wrap(async(req,res)=>{
  const row=await employee(req,client);
  if((await client.query('SELECT 1 FROM workforce_employee_aliases WHERE employee_kind=$1 AND target_id=$2 LIMIT 1',[row.kind,row.id])).rows.length) fail('This main employee has merged IDs. Hard deletion is blocked to preserve their attendance and login links.',409);
  if((await client.query("SELECT to_regclass('workforce_cross_attendance_aliases') IS NOT NULL AS ready")).rows[0]?.ready && (await client.query('SELECT 1 FROM workforce_cross_attendance_aliases WHERE target_kind=$1 AND target_id=$2 LIMIT 1',[row.kind,row.id])).rows.length)fail('This main account has transferred attendance. Hard deletion is blocked to preserve its history.',409);
+ if(row.kind==='self_attendance' && require('../config/selfAttendanceRecordsIdentities').some(group=>group.profileIds.some(id=>id.toLowerCase()===row.id.toLowerCase()))) fail('This profile uses reviewed attendance identity links. Hard deletion is blocked to preserve its attendance history.',409);
  const table=row.kind==='regular'?'employee':'self_attendance_employees',key=row.kind==='regular'?'emp_id':'id';
  await client.query(`SELECT ${quote(key)} FROM ${quote(table)} WHERE ${quote(key)}::text=$1 FOR UPDATE`,[row.id]);
  const plan=await deletionPlan(client,row.kind,row.id);

@@ -389,6 +389,15 @@ const pro='11111111-1111-4111-8111-111111111111',pro2='22222222-2222-4222-8222-2
  await require('./workforceMergeRecovery.integration')({db,pool,call});
  await require('./selfAttendanceMergeSession.integration')({db,pool,call});
  await require('./selfAttendanceMergeCredentials.integration')({db,pool,call});
+ const linkedId=require('../config/selfAttendanceRecordsIdentities')[0]?.profileIds?.[0];
+ if(linkedId){
+  await db.query("INSERT INTO self_attendance_employees(id,full_name,emp_code,mobile,city_id,kothi_id,is_active,selfie_url) VALUES($1,'Linked Person','LINK1','9000000099',1,10,true,'photo')",[linkedId]);
+  const linkedPreview=await call('get','/:kind/:id/delete-preview',{params:{kind:'self_attendance',id:linkedId}});
+  assert.equal(linkedPreview.code,200);
+  const blockedDelete=await call('delete','/:kind/:id',{params:{kind:'self_attendance',id:linkedId},body:{reason:'Block linked delete',confirmation:linkedId,fingerprint:linkedPreview.data.fingerprint}});
+  assert.equal(blockedDelete.code,409,'Hard deletion of reviewed identity-linked profiles must be blocked');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM self_attendance_employees WHERE id=$1',[linkedId])).rows[0].n,1);
+ }
  console.log('PASS: delayed old-ID attendance writes, old employee-code login lookup, request ID redirection, self_attendance credential conflict protection, self_attendance history transfer and existing-token continuity.');
  console.log('PASS: duplicate candidates, permissions, same-scope checks, stale merge rollback, unchanged attendance, non-FK references, permanent duplicate removal, audit snapshots, overlap and unique-conflict protection, deletion guard, alias chains.');
  console.log('PASS: raw inclusive counts, attendance priority, duplicate search, city scope, admin permissions, issue persistence, superadmin deletion, stale-preview rollback, nested dependencies and audit.');
