@@ -50,6 +50,8 @@ router.post("/log-action", authenticateUser, (req, res) => {
 
 // Register Routes
 router.use("/employees", employeeRoutes);
+router.use('/self-attendance/employee-registration-requests',require('./employeeRegistrationRequestRoutes').app);
+router.use('/admin/employee-registration-requests',require('./employeeRegistrationRequestRoutes').admin);
 router.use("/cities", cityRoutes);
 router.use("/zones", zoneRoutes);
 router.use("/wards", wardRoutes);
