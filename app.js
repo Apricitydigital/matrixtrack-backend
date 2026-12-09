@@ -406,15 +406,14 @@ if (WHATSAPP_CRON_ENABLED && isPrimaryCronInstance) {
 }
 
 // =============================================
-// ⏰ SELF_ATTENDANCE PUNCH-IN REMINDER CRON
-// Runs every minute; each self_attendance is due at their assigned punch-in time (IST).
-// Duplicate guard inside the query ensures a self_attendance gets only one reminder per day.
+// ⏰ SITE ATTENDANCE REMINDER CRON
+// Runs every minute for explicitly enabled Superadmin site schedules (IST).
+// Persisted delivery keys prevent duplicate daily punch-in/out reminders.
 // =============================================
 const {
-  DEFAULT_REMINDER_TIME,
   REMINDER_CATCH_UP_MINUTES,
-  runSelfAttendancePunchInReminder,
 } = require("./utils/selfAttendancePunchInReminder");
+const { run: runSiteAttendanceReminders } = require('./utils/siteAttendanceReminders');
 const SELF_ATTENDANCE_REMINDER_CRON_ENABLED =
   process.env.SELF_ATTENDANCE_REMINDER_CRON_ENABLED !== "false";
 const SELF_ATTENDANCE_REMINDER_CRON_VERBOSE =
@@ -434,12 +433,10 @@ if (SELF_ATTENDANCE_REMINDER_CRON_ENABLED && isPrimaryCronInstance) {
 
       selfAttendanceReminderCronRunning = true;
       if (SELF_ATTENDANCE_REMINDER_CRON_VERBOSE) {
-        console.log(`[SelfAttendanceReminderCron] Checking punch-in reminders for assigned times (IST)`);
+        console.log(`[SelfAttendanceReminderCron] Checking enabled site punch-in/out schedules (IST)`);
       }
       try {
-        await runSelfAttendancePunchInReminder({
-          verbose: SELF_ATTENDANCE_REMINDER_CRON_VERBOSE,
-        });
+        await runSiteAttendanceReminders();
       } catch (err) {
         console.error("[SelfAttendanceReminderCron] Error:", err.message);
       } finally {
@@ -449,7 +446,7 @@ if (SELF_ATTENDANCE_REMINDER_CRON_ENABLED && isPrimaryCronInstance) {
     { timezone: "Asia/Kolkata" }
   );
   console.log(
-    `[SelfAttendanceReminderCron] Registered - assigned punch-in times (IST), fallback ${DEFAULT_REMINDER_TIME}; ` +
+    `[SelfAttendanceReminderCron] Registered - Superadmin site punch-in/out schedules (IST); ` +
     `${REMINDER_CATCH_UP_MINUTES}-minute restart recovery window.`
   );
 } else {

@@ -7,6 +7,7 @@ const {
   PublishCommand,
 } = require("@aws-sdk/client-sns");
 const pool = require("../config/db");
+const { sendFirebasePush, notificationChannel } = require('./firebasePush');
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 const EXPO_TOKEN_PREFIXES = ["ExponentPushToken[", "ExpoPushToken["];
@@ -82,6 +83,8 @@ const ensureSnsPlatformEndpoint = async ({
   existingEndpointArn,
   customUserData,
 }) => {
+  // Android tokens register locally and are delivered directly through Google.
+  if (provider === 'fcm') return null;
   const platformApplicationArn = resolvePlatformApplicationArn(provider, platform);
   if (!platformApplicationArn) {
     throw new Error(`Missing SNS platform application ARN for provider "${provider}" and platform "${platform}".`);
@@ -348,11 +351,17 @@ const sendPushToSelfAttendances = async (notifications = [], regular = false) =>
   });
   const messages = [];
   const snsMessages = [];
+  const firebaseMessages = [];
   const self_attendancesWithDestination = new Set();
   notifications.forEach((item) => {
     const tokens = tokenMap.get(String(item.self_attendance_id)) || [];
     tokens.forEach((tokenRow) => {
       const provider = String(tokenRow.push_provider || "").toLowerCase();
+      if (provider === 'fcm' || (tokenRow.platform === 'android' && !isExpoPushToken(tokenRow.expo_push_token))) {
+        firebaseMessages.push({ token: tokenRow.expo_push_token, item });
+        self_attendancesWithDestination.add(String(item.self_attendance_id));
+        return;
+      }
       if (provider === "expo" && isExpoPushToken(tokenRow.expo_push_token)) {
         messages.push({
           to: tokenRow.expo_push_token,
@@ -360,13 +369,14 @@ const sendPushToSelfAttendances = async (notifications = [], regular = false) =>
           title: item.title || "Notification",
           body: item.message || "You have a new update.",
           data: {
+            product: 'matrixtrack',
             type: item.type || "general",
             notification_id: item.id || null,
             self_attendance_id: item.self_attendance_id,
             metadata: item.metadata || {},
           },
           priority: "high",
-          channelId: "default",
+          channelId: notificationChannel(item),
         });
         self_attendancesWithDestination.add(String(item.self_attendance_id));
         return;
@@ -394,6 +404,15 @@ const sendPushToSelfAttendances = async (notifications = [], regular = false) =>
   let snsFailed = 0;
   const invalidEndpoints = new Set();
   const snsErrorSamples = [];
+
+  await runWithConcurrency(firebaseMessages, 10, async ({ token, item }) => {
+    try { await sendFirebasePush(token, item); sent += 1; }
+    catch (error) {
+      failed += 1;
+      if (error.invalidToken) invalidTokens.add(token);
+      console.warn('[PushService]', error.message);
+    }
+  });
 
   if (messages.length > 0) {
     const chunks = chunkArray(messages, 100);
