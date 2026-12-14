@@ -712,9 +712,25 @@ router.post("/force-logout-bulk", requireSuperAdmin, async (req, res) => {
 const { generateApiKey } = require("../utils/apiKeyUtils");
 const { invalidateApiKeyCache } = require("../middleware/apiKeyAuth");
 
-const resolveApiKeyScope = async ({ cityId, zoneId, wardId }) => {
+const normalizeZoneIds = (zoneIds, zoneId) => {
+  const raw = Array.isArray(zoneIds)
+    ? zoneIds
+    : zoneId !== undefined && zoneId !== null && zoneId !== ""
+      ? [zoneId]
+      : [];
+  const unique = new Set();
+  for (const val of raw) {
+    const num = Number(val);
+    if (Number.isInteger(num) && num > 0) {
+      unique.add(num);
+    }
+  }
+  return Array.from(unique);
+};
+
+const resolveApiKeyScope = async ({ cityId, zoneId, zoneIds, wardId }) => {
   let resolvedCityId = cityId || null;
-  let resolvedZoneId = zoneId || null;
+  let resolvedZoneIds = normalizeZoneIds(zoneIds, zoneId);
   const resolvedWardId = wardId || null;
 
   if (resolvedWardId) {
@@ -726,24 +742,31 @@ const resolveApiKeyScope = async ({ cityId, zoneId, wardId }) => {
       [resolvedWardId]
     );
     if (rows.length === 0) throw new Error("INVALID_WARD_SCOPE");
-    if (resolvedZoneId && String(resolvedZoneId) !== String(rows[0].zone_id)) {
+    if (resolvedZoneIds.length > 0 && !resolvedZoneIds.includes(Number(rows[0].zone_id))) {
       throw new Error("WARD_ZONE_SCOPE_MISMATCH");
     }
     if (resolvedCityId && String(resolvedCityId) !== String(rows[0].city_id)) {
       throw new Error("WARD_CITY_SCOPE_MISMATCH");
     }
-    resolvedZoneId = rows[0].zone_id;
-    resolvedCityId = rows[0].city_id;
-  } else if (resolvedZoneId) {
-    const { rows } = await pool.query(
-      `SELECT zone_id, city_id FROM zones WHERE zone_id = $1`,
-      [resolvedZoneId]
-    );
-    if (rows.length === 0) throw new Error("INVALID_ZONE_SCOPE");
-    if (resolvedCityId && String(resolvedCityId) !== String(rows[0].city_id)) {
-      throw new Error("ZONE_CITY_SCOPE_MISMATCH");
+    if (resolvedZoneIds.length === 0) {
+      resolvedZoneIds = [Number(rows[0].zone_id)];
     }
     resolvedCityId = rows[0].city_id;
+  } else if (resolvedZoneIds.length > 0) {
+    const { rows } = await pool.query(
+      `SELECT zone_id, city_id FROM zones WHERE zone_id = ANY($1::int[])`,
+      [resolvedZoneIds]
+    );
+    if (rows.length !== resolvedZoneIds.length) throw new Error("INVALID_ZONE_SCOPE");
+    if (resolvedCityId) {
+      const mismatch = rows.some((r) => String(resolvedCityId) !== String(r.city_id));
+      if (mismatch) throw new Error("ZONE_CITY_SCOPE_MISMATCH");
+    } else {
+      const distinctCities = new Set(rows.map((r) => String(r.city_id)));
+      if (distinctCities.size === 1) {
+        resolvedCityId = rows[0].city_id;
+      }
+    }
   } else if (resolvedCityId) {
     const { rows } = await pool.query(
       `SELECT city_id FROM cities WHERE city_id = $1`,
@@ -754,7 +777,8 @@ const resolveApiKeyScope = async ({ cityId, zoneId, wardId }) => {
 
   return {
     cityId: resolvedCityId,
-    zoneId: resolvedZoneId,
+    zoneId: resolvedZoneIds.length === 1 ? resolvedZoneIds[0] : null,
+    zoneIds: resolvedZoneIds.length > 0 ? resolvedZoneIds : null,
     wardId: resolvedWardId,
   };
 };
@@ -764,8 +788,22 @@ router.get("/api-keys", requireSuperAdmin, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT
-         ak.id, ak.key_prefix, ak.full_key_secret, ak.name, ak.city_id, ak.zone_id, ak.ward_id,
+         ak.id, ak.key_prefix, ak.full_key_secret, ak.name, ak.city_id, ak.zone_id, ak.zone_ids, ak.ward_id,
          c.city_name, z.zone_name, w.ward_name,
+         COALESCE(
+           ARRAY(
+             SELECT z2.zone_name
+             FROM zones z2
+             WHERE z2.zone_id = ANY(
+               COALESCE(
+                 ak.zone_ids,
+                 CASE WHEN ak.zone_id IS NOT NULL THEN ARRAY[ak.zone_id] ELSE '{}'::int[] END
+               )
+             )
+             ORDER BY z2.zone_name
+           ),
+           '{}'
+         ) AS zone_names,
          ak.scopes, ak.is_active, ak.rate_limit_per_minute,
          ak.allowed_ips, ak.last_used_at, ak.total_requests,
          ak.expires_at, ak.created_at,
@@ -791,6 +829,7 @@ router.post("/api-keys", requireSuperAdmin, async (req, res) => {
       name,
       city_id = null,
       zone_id = null,
+      zone_ids = null,
       ward_id = null,
       scopes = ["attendance:read"],
       rate_limit_per_minute = 100,
@@ -807,11 +846,12 @@ router.post("/api-keys", requireSuperAdmin, async (req, res) => {
       resolvedScope = await resolveApiKeyScope({
         cityId: city_id,
         zoneId: zone_id,
+        zoneIds: zone_ids,
         wardId: ward_id,
       });
     } catch (scopeError) {
       return res.status(400).json({
-        error: "Selected city, zone, and ward must belong to the same hierarchy.",
+        error: "Selected city, zone(s), and ward must belong to the same hierarchy.",
         code: scopeError.message,
       });
     }
@@ -820,9 +860,9 @@ router.post("/api-keys", requireSuperAdmin, async (req, res) => {
     const { fullKey, prefix, hash } = generateApiKey(env);
 
     const { rows } = await pool.query(
-      `INSERT INTO api_keys (key_hash, key_prefix, full_key_secret, name, created_by, city_id, zone_id, ward_id, scopes, rate_limit_per_minute, allowed_ips, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       RETURNING id, key_prefix, full_key_secret, name, city_id, zone_id, ward_id, scopes, is_active, rate_limit_per_minute, allowed_ips, expires_at, created_at`,
+      `INSERT INTO api_keys (key_hash, key_prefix, full_key_secret, name, created_by, city_id, zone_id, zone_ids, ward_id, scopes, rate_limit_per_minute, allowed_ips, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       RETURNING id, key_prefix, full_key_secret, name, city_id, zone_id, zone_ids, ward_id, scopes, is_active, rate_limit_per_minute, allowed_ips, expires_at, created_at`,
       [
         hash,
         prefix,
@@ -831,6 +871,7 @@ router.post("/api-keys", requireSuperAdmin, async (req, res) => {
         req.user.user_id,
         resolvedScope.cityId,
         resolvedScope.zoneId,
+        resolvedScope.zoneIds,
         resolvedScope.wardId,
         scopes,
         rate_limit_per_minute,

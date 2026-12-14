@@ -496,6 +496,19 @@ if (MISSED_PUNCHOUT_FOLLOWUP_ENABLED && isPrimaryCronInstance) {
   console.log('[MissedPunchOutFollowUp] Disabled or non-primary instance; skipping.');
 }
 
+// MatrixTrack Update: each enabled report uses its own IST schedule.
+const attendanceEmailReports = require('./utils/attendanceEmailReports');
+if (process.env.ATTENDANCE_EMAIL_CRON_ENABLED !== 'false' && isPrimaryCronInstance) {
+  let attendanceEmailRunning = false;
+  cron.schedule('* * * * *', async () => {
+    if (attendanceEmailRunning) return;
+    attendanceEmailRunning = true;
+    try { await attendanceEmailReports.run(); }
+    catch (error) { console.error('[Attendance email cron]',error.message); }
+    finally { attendanceEmailRunning = false; }
+  }, {timezone:'Asia/Kolkata'});
+}
+
 // General API Route
 app.get("/", (req, res) => {
   res.send("Attendance System API is running...");

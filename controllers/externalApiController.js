@@ -17,8 +17,19 @@ const meta = () => ({
  * City-scope guard — ensures the employee/record belongs to the API key's city.
  * Returns null if allowed, or an error response if blocked.
  */
-const verifyCityOwnership = async (tableName, idColumn, idValue, cityId, zoneId = null, wardId = null) => {
-  if (!cityId && !zoneId && !wardId) return null; // no city/zone/ward restriction on key
+const toZoneIdArray = (zoneScope) => {
+  if (Array.isArray(zoneScope)) {
+    return zoneScope.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  }
+  const num = Number(zoneScope);
+  return zoneScope !== undefined && zoneScope !== null && zoneScope !== "" && Number.isInteger(num) && num > 0
+    ? [num]
+    : [];
+};
+
+const verifyCityOwnership = async (tableName, idColumn, idValue, cityId, zoneScope = null, wardId = null) => {
+  const zoneIds = toZoneIdArray(zoneScope);
+  if (!cityId && zoneIds.length === 0 && !wardId) return null; // no city/zone/ward restriction on key
   let query;
   let scopeColumns;
   let params = [idValue];
@@ -45,10 +56,10 @@ const verifyCityOwnership = async (tableName, idColumn, idValue, cityId, zoneId 
     query += ` AND ${scopeColumns.city} = $${paramIdx}`;
     params.push(cityId);
   }
-  if (zoneId) {
+  if (zoneIds.length > 0) {
     paramIdx++;
-    query += ` AND ${scopeColumns.zone} = $${paramIdx}`;
-    params.push(zoneId);
+    query += ` AND ${scopeColumns.zone} = ANY($${paramIdx}::int[])`;
+    params.push(zoneIds);
   }
   if (wardId) {
     paramIdx++;
@@ -71,9 +82,10 @@ const verifyWardWithinKeyScope = async (wardId, apiKey) => {
     params.push(apiKey.cityId);
     scopeFilter += ` AND z.city_id = $${params.length}`;
   }
-  if (apiKey.zoneId) {
-    params.push(apiKey.zoneId);
-    scopeFilter += ` AND z.zone_id = $${params.length}`;
+  const zoneIds = toZoneIdArray(apiKey.zoneIds?.length ? apiKey.zoneIds : apiKey.zoneId);
+  if (zoneIds.length > 0) {
+    params.push(zoneIds);
+    scopeFilter += ` AND z.zone_id = ANY($${params.length}::int[])`;
   }
   if (apiKey.wardId) {
     params.push(apiKey.wardId);
@@ -108,7 +120,7 @@ const markPunchIn = async (req, res) => {
     const targetDate = date && isIsoDate(date) ? date : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
     // City ownership check
-    const blocked = await verifyCityOwnership("employee", "emp_id", emp_id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("employee", "emp_id", emp_id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Employee does not belong to your assigned city." } });
     const wardBlocked = await verifyWardWithinKeyScope(ward_id, req.apiKey);
     if (wardBlocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "ward_id is outside your assigned scope." } });
@@ -142,7 +154,7 @@ const markPunchOut = async (req, res) => {
     if (!emp_id) return res.status(400).json({ success: false, error: { code: "MISSING_FIELDS", message: "emp_id is required." } });
 
     const targetDate = date && isIsoDate(date) ? date : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-    const blocked = await verifyCityOwnership("employee", "emp_id", emp_id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("employee", "emp_id", emp_id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Employee does not belong to your assigned city." } });
 
     const punchTime = punch_out_time || new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false });
@@ -169,7 +181,7 @@ const editAttendance = async (req, res) => {
     const { attendanceId } = req.params;
     const { punch_in_time, punch_out_time, leave_type } = req.body;
 
-    const blocked = await verifyCityOwnership("attendance", "attendance_id", attendanceId, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("attendance", "attendance_id", attendanceId, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This record does not belong to your assigned city." } });
 
     const sets = [];
@@ -202,7 +214,7 @@ const editAttendance = async (req, res) => {
 const deleteAttendance = async (req, res) => {
   try {
     const { attendanceId } = req.params;
-    const blocked = await verifyCityOwnership("attendance", "attendance_id", attendanceId, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("attendance", "attendance_id", attendanceId, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This record does not belong to your assigned city." } });
 
     const { rowCount } = await pool.query(`DELETE FROM attendance WHERE attendance_id = $1`, [attendanceId]);
@@ -222,7 +234,7 @@ const markLeave = async (req, res) => {
     const { emp_id, ward_id, date, leave_type } = req.body;
     if (!emp_id || !ward_id || !leave_type) return res.status(400).json({ success: false, error: { code: "MISSING_FIELDS", message: "emp_id, ward_id, and leave_type are required." } });
     const targetDate = date && isIsoDate(date) ? date : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-    const blocked = await verifyCityOwnership("employee", "emp_id", emp_id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("employee", "emp_id", emp_id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Employee does not belong to your assigned city." } });
     const wardBlocked = await verifyWardWithinKeyScope(ward_id, req.apiKey);
     if (wardBlocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "ward_id is outside your assigned scope." } });
@@ -255,7 +267,7 @@ const markSelfAttendancePunchIn = async (req, res) => {
     if (!self_attendance_id) return res.status(400).json({ success: false, error: { code: "MISSING_FIELDS", message: "self_attendance_id is required." } });
     const targetDate = date && isIsoDate(date) ? date : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
-    const blocked = await verifyCityOwnership("self_attendance_employees", "id", self_attendance_id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("self_attendance_employees", "id", self_attendance_id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Self Attendance does not belong to your assigned city." } });
 
     // Get employee's ward/zone/city for the record
@@ -289,7 +301,7 @@ const markSelfAttendancePunchOut = async (req, res) => {
     if (!self_attendance_id) return res.status(400).json({ success: false, error: { code: "MISSING_FIELDS", message: "self_attendance_id is required." } });
     const targetDate = date && isIsoDate(date) ? date : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
-    const blocked = await verifyCityOwnership("self_attendance_employees", "id", self_attendance_id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("self_attendance_employees", "id", self_attendance_id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Self Attendance does not belong to your assigned city." } });
 
     const { rows } = await withUnblockedAttendance(self_attendance_id, client => client.query(
@@ -316,7 +328,7 @@ const editSelfAttendanceRecords = async (req, res) => {
     const { id } = req.params;
     const { punch_in, punch_out } = req.body;
 
-    const blocked = await verifyCityOwnership("self_attendance_records", "id", id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("self_attendance_records", "id", id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This record does not belong to your assigned city." } });
 
     const sets = [];
@@ -346,7 +358,7 @@ const editSelfAttendanceRecords = async (req, res) => {
 const deleteSelfAttendanceRecords = async (req, res) => {
   try {
     const { id } = req.params;
-    const blocked = await verifyCityOwnership("self_attendance_records", "id", id, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("self_attendance_records", "id", id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This record does not belong to your assigned city." } });
 
     const { rowCount } = await pool.query(`DELETE FROM self_attendance_records WHERE id = $1`, [id]);
@@ -401,7 +413,7 @@ const updateEmployee = async (req, res) => {
     const { empId } = req.params;
     const { name, emp_code, phone, ward_id, designation_id, aadhar_no } = req.body;
 
-    const blocked = await verifyCityOwnership("employee", "emp_id", empId, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("employee", "emp_id", empId, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) {
       return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This employee does not belong to your assigned city." } });
     }
@@ -457,7 +469,7 @@ const deleteEmployee = async (req, res) => {
   try {
     const { empId } = req.params;
 
-    const blocked = await verifyCityOwnership("employee", "emp_id", empId, req.apiKey.cityId, req.apiKey.zoneId, req.apiKey.wardId);
+    const blocked = await verifyCityOwnership("employee", "emp_id", empId, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) {
       return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This employee does not belong to your assigned city." } });
     }

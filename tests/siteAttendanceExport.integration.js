@@ -29,6 +29,8 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
       INSERT INTO designation VALUES (1, 1, 'Field Guard'), (2, 2, 'Site Engineer');
       CREATE TABLE employee(emp_id INT PRIMARY KEY, name TEXT, emp_code TEXT, phone TEXT, aadhar_no TEXT, ward_id INT, designation_id INT);
       INSERT INTO employee VALUES (50, 'Ramesh', 'REG50', '9000000050', '111122223333', 101, 1);
+      ALTER TABLE employee ADD COLUMN email TEXT;
+      UPDATE employee SET email='ramesh@example.test';
       CREATE TABLE attendance(attendance_id SERIAL PRIMARY KEY, emp_id INT, ward_id INT, date DATE, punch_in_time TIMESTAMP, mid_shift_punch_in_time TIMESTAMPTZ, punch_out_time TIMESTAMP, punch_in_image TEXT, mid_shift_punch_in_image TEXT, punch_out_image TEXT, duration TEXT, in_address TEXT, out_address TEXT, mid_in_address TEXT, latitude_in DOUBLE PRECISION, longitude_in DOUBLE PRECISION, latitude_out DOUBLE PRECISION, longitude_out DOUBLE PRECISION, latitude_mid_in DOUBLE PRECISION, longitude_mid_in DOUBLE PRECISION, leave_type TEXT, punched_in_by INT, mid_shift_punched_in_by INT, punched_out_by INT, auto_punched_out BOOLEAN);
       INSERT INTO attendance(emp_id, ward_id, date, punch_in_time, punch_out_time, leave_type) VALUES
         (50, 101, '2026-12-01', '2026-12-01 09:00:00', '2026-12-01 18:00:00', NULL),
@@ -133,12 +135,17 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     assert.equal(row[headers.indexOf('Employee Name')], 'Ramesh');
     assert.equal(row[headers.indexOf('Designation')], 'Field Guard');
     assert.equal(row[headers.indexOf('Employee Code')], 'REG50');
+    assert.equal(row[headers.indexOf('Email ID')], 'ramesh@example.test');
+    assert.equal(row[headers.indexOf('Contact Number')], '9000000050');
     assert.equal(row[headers.indexOf('Aadhaar Number')], '111122223333');
     assert.equal(row[headers.indexOf('CL')], 1);
     assert.equal(row[headers.indexOf('Site In-charge Remarks')], '2026-12-01: Shift covered properly');
 
     const dailySheet = workbook.getWorksheet('Daily Details');
     assert.ok(dailySheet, 'includes Daily Details sheet');
+    const dailyRows = dailySheet.getSheetValues();
+    assert.equal(dailyRows[6][dailyRows[5].indexOf('Email ID')], 'ramesh@example.test');
+    assert.equal(dailyRows[6][dailyRows[5].indexOf('Contact Number')], '9000000050');
     assert.ok(
       dailySheet.getSheetValues().some((r) => Array.isArray(r) && r.includes('Shift covered properly'))
     );

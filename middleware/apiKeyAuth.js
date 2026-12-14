@@ -97,7 +97,7 @@ const apiKeyAuth = async (req, res, next) => {
 
     if (!keyRow) {
       const result = await pool.query(
-        `SELECT id, key_prefix, name, city_id, zone_id, ward_id, scopes, is_active,
+        `SELECT id, key_prefix, name, city_id, zone_id, zone_ids, ward_id, scopes, is_active,
                 rate_limit_per_minute, allowed_ips, expires_at
          FROM api_keys
          WHERE key_hash = $1`,
@@ -160,12 +160,17 @@ const apiKeyAuth = async (req, res, next) => {
     }
 
     // Attach key info to request
+    const normalizedZoneIds = Array.isArray(keyRow.zone_ids) && keyRow.zone_ids.length > 0
+      ? keyRow.zone_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : (keyRow.zone_id ? [Number(keyRow.zone_id)] : []);
+
     req.apiKey = {
       id: keyRow.id,
       prefix: keyRow.key_prefix,
       name: keyRow.name,
       cityId: keyRow.city_id,
-      zoneId: keyRow.zone_id,
+      zoneId: normalizedZoneIds.length === 1 ? normalizedZoneIds[0] : (keyRow.zone_id || null),
+      zoneIds: normalizedZoneIds,
       wardId: keyRow.ward_id,
       scopes: keyRow.scopes || ["attendance:read"],
       rateLimit: keyRow.rate_limit_per_minute || 100,

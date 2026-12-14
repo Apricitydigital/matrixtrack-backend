@@ -56,12 +56,18 @@ const id=n=>`d0000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
  for(const n of [1,2,3,4,7])await db.query(`INSERT INTO self_attendance_records(id,self_attendance_id,date,punch_in,punch_out,attempted_punch_in,punch_approval_status,auto_punched_out,punch_in_photo_url,city_id,ward_id,zone_id,kothi_id)
  VALUES($1,$2,'2026-10-21',$3,$4,$5,$6,$7,$8,$9,$10,$9,$11)`,[id(100+n),id(n),[3,4].includes(n)?null:'2026-10-21T09:00:00+05:30',[3,4].includes(n)?null:'2026-10-21T18:00:00+05:30',[3,4].includes(n)?'2026-10-21T10:00:00+05:30':null,n===3?'pending_pm':n===4?'rejected':'accepted',n===1,n===1?'self-attendance-photo.jpg':null,n===2?2:1,n===2?200:100,n===2?20:10]);
  await db.query("INSERT INTO self_attendance_leave_requests(id,self_attendance_id,requested_date,leave_type,status) VALUES($1,$2,'2026-10-21','CASUAL','approved')",[id(200),id(5)]);
+ await db.exec("ALTER TABLE employee ADD COLUMN email TEXT; UPDATE employee SET email='regular@example.test' WHERE emp_id=1; ALTER TABLE self_attendance_employees ADD COLUMN email TEXT;");
+ await db.query('UPDATE self_attendance_employees SET email=$1 WHERE id=$2',['self@example.test',id(1)]);
  const query={date:'2026-10-21'};
  let r=await call(query);assert.equal(r.code,200,JSON.stringify(r.body));
  assert.equal(r.body.employees.length,10,'3 regular + 7 self_attendance active/historical employees');
  assert.equal(r.body.records.length,7,'regular attendance + self_attendance punches/attempts + approved leave');
  assert.equal(r.body.employees.filter(e=>e.emp_code==='SAME').length,2,'Same code/mobile do not silently merge distinct identities');
  const pro=r.body.records.find(row=>row.emp_id===`self_attendance:${id(1)}`);
+ assert.equal(pro.email,'self@example.test');assert.equal(pro.contact_no,'9999999999');
+ assert.equal(r.body.records.find(row=>row.emp_id==='1').email,'regular@example.test');
+ assert.equal(r.body.records.find(row=>row.emp_id==='1').contact_no,'9999999999');
+ assert.equal(r.body.employees.find(row=>row.emp_id===`self_attendance:${id(1)}`).email,'self@example.test');
  assert.equal(pro.punch_in,'09:00:00');assert.equal(pro.punch_out,'18:00:00');assert.equal(pro.is_auto_punch_out,true);assert.equal(pro.punch_in_image_url,'https://signed.example.test/self-attendance-photo.jpg');
  assert.deepEqual(Array.from(pro.designation_ids),[2,3]);assert.equal(pro.punched_in_by,'Same Person');
  assert.equal(r.body.records.find(row=>row.emp_id==='1').punched_in_by,'Supervisor');

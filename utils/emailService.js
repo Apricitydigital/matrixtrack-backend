@@ -7,6 +7,9 @@ const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || "smtp.gmail.com",
   port: process.env.SMTP_PORT || 587,
   secure: process.env.SMTP_SECURE === "true", // true for 465, false for other ports
+  connectionTimeout: 15000,
+  greetingTimeout: 15000,
+  socketTimeout: 30000,
   auth: {
     user: process.env.EMAIL_USER || "your-email@gmail.com", // Replace with actual or set in .env
     pass: process.env.EMAIL_PASS || "your-app-password",    // Replace with actual or set in .env

@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+router.use('/admin/attendance-email-reports', require('./attendanceEmailReportRoutes'));
 router.use('/admin/site-attendance-reminders', require('./siteAttendanceReminderRoutes'));
 
 // Middleware

@@ -88,7 +88,7 @@ const formatSiteReportSheet = (sheet, headers, rows, summaryRowData, siteMeta) =
       : /^\d{1,2}$/.test(label)
       ? 8
       : 18;
-    if (['Emp Code', 'Employee Code', 'Aadhaar Number', 'Contact No.'].includes(label)) {
+    if (['Emp Code', 'Employee Code', 'Aadhaar Number', 'Contact No.', 'Contact Number', 'Email ID'].includes(label)) {
       col.numFmt = '@';
     }
   });
@@ -488,6 +488,7 @@ const groupingConfigs = {
       e.emp_code,
       a.leave_type,
       e.phone AS contact_no,
+      NULLIF(to_jsonb(e)->>'email','') AS email,
       a.date,
 TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       TO_CHAR(a.punch_in_time, 'HH24:MI:SS') AS punch_in_time,
@@ -538,7 +539,8 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       { key: "site_remark", label: "Site In-charge Remarks", formatter: (val) => val || "-" },
       { key: "site_remark_by", label: "Remark Entered By", formatter: (val) => val || "-" },
       { key: "emp_code", label: "Emp Code", formatter: (val) => val ? `="${val}"` : "-" },
-      { key: "contact_no", label: "Contact No.", formatter: (val) => val ? `="${val}"` : "-" },
+      { key: "email", label: "Email ID", formatter: (val) => val || "" },
+      { key: "contact_no", label: "Contact Number", formatter: (val) => val ? `="${val}"` : "-" },
       { key: "punch_in_time", label: "Punch In Time", formatter: (val) => val || "-" },
       { key: "punch_in_image", label: "Punch In Image", formatter: (val, row) => val ? { text: "view", hyperlink: `${baseUrl}/app/attendance/employee/image?attendance_id=${row.attendance_id}&punch_type=in` } : "-" },
       { key: "punched_in_by", label: "Punched In By", formatter: (val, row) => row.punch_in_time ? val : "-" },
@@ -564,6 +566,8 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       { key: "sr_no", label: "Sr No." },
       { key: "emp_code", label: "Employee Code" },
       { key: "employee_name", label: "Employee Name" },
+      { key: "email", label: "Email ID" },
+      { key: "contact_no", label: "Contact Number" },
       { key: "aadhaar_number", label: "Aadhaar Number" },
       { key: "kothi_name", label: "Kothi" },
       { key: "zone_name", label: "Zone" },
@@ -1022,6 +1026,7 @@ a.attendance_id,
               e.emp_code,
                  a.leave_type,
               e.phone AS contact_no,
+              NULLIF(to_jsonb(e)->>'email','') AS email,
 a.date,
 TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,         
  TO_CHAR(a.punch_in_time, 'HH24:MI:SS') AS punch_in_time,
@@ -1153,6 +1158,8 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
                 employeeMap.set(empId, {
                   emp_id: row.emp_id,
                   emp_code: row.emp_code,
+                  email: row.email || '',
+                  contact_no: row.contact_no || '',
 
                   employee_name: row.employee_name,
                   aadhaar_number: row.aadhaar_number,
@@ -1286,6 +1293,8 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
               { key: "kothi_name", label: "Site Name" },
               { key: "emp_code", label: "Employee Code" },
               { key: "employee_name", label: "Employee Name" },
+              { key: "email", label: "Email ID" },
+              { key: "contact_no", label: "Contact Number" },
               { key: "employee_type", label: "Designation" },
               { key: "aadhaar_number", label: "Aadhaar Number" },
               { key: "zone_name", label: "Zone" },

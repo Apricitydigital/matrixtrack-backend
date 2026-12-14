@@ -27,7 +27,18 @@ function pagination(query) {
 // Key restrictions and request filters intersect; request parameters never replace key scope.
 function scope(req, params, columns) {
   const clauses = [];
-  for (const [queryKey, keyField, column] of [['city_id', 'cityId', columns.city], ['zone_id', 'zoneId', columns.zone], ['ward_id', 'wardId', columns.site], ['sector_id', null, columns.sector]]) {
+  const keyZoneIds = Array.isArray(req.apiKey?.zoneIds) && req.apiKey.zoneIds.length > 0
+    ? req.apiKey.zoneIds
+    : (req.apiKey?.zoneId !== undefined && req.apiKey?.zoneId !== null ? [req.apiKey.zoneId] : []);
+  if (keyZoneIds.length > 0) {
+    const validZones = keyZoneIds.map((v) => {
+      if (!positive(v)) fail('INVALID_FILTER', 'Invalid zone_id.');
+      return Number(v);
+    });
+    params.push(validZones);
+    clauses.push(`${columns.zone} = ANY($${params.length}::int[])`);
+  }
+  for (const [queryKey, keyField, column] of [['city_id', 'cityId', columns.city], ['zone_id', null, columns.zone], ['ward_id', 'wardId', columns.site], ['sector_id', null, columns.sector]]) {
     for (const value of [keyField ? req.apiKey[keyField] : null, req.query[queryKey]]) {
       if (value === undefined || value === null) continue;
       if (!positive(value)) fail('INVALID_FILTER', `Invalid ${queryKey}.`);

@@ -234,6 +234,7 @@ async function runMigrations() {
         created_by INTEGER REFERENCES users(user_id),
         city_id INTEGER DEFAULT NULL,
         zone_id INTEGER DEFAULT NULL,
+        zone_ids INTEGER[] DEFAULT NULL,
         ward_id INTEGER DEFAULT NULL,
         scopes TEXT[] NOT NULL DEFAULT '{attendance:read}',
         is_active BOOLEAN NOT NULL DEFAULT true,
@@ -248,6 +249,7 @@ async function runMigrations() {
     `);
     await client.query(`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS full_key_secret TEXT`);
     await client.query(`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS zone_id INTEGER DEFAULT NULL`);
+    await client.query(`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS zone_ids INTEGER[] DEFAULT NULL`);
     await client.query(`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS ward_id INTEGER DEFAULT NULL`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys (key_hash)`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys (key_prefix)`);

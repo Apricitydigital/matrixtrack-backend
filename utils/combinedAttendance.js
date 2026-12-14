@@ -19,11 +19,11 @@ function reportQuery(kind,{cities,sites,user,cityScope,start,end,zoneId=null,sec
  const allowed=(cityExpr,siteExpr,zoneExpr,sectorExpr)=>`(${city} IS NULL OR ${cityExpr}=ANY(${city})) AND (${site} IS NULL OR ${siteExpr}=ANY(${site})) AND (${zone} IS NULL OR ${zoneExpr}=${zone}) AND (${sector} IS NULL OR ${sectorExpr}=${sector})`;
  const currentAllowed=`(${allowed('c.city_id','w.ward_id','z.zone_id','w.sector_id')}) AND (${visibility.whereClause.replace(/\bgeo\./g,'pe.')})`;
  const location=(cityExpr,zoneExpr,sectorExpr,siteExpr,cityName,zoneName,siteName)=>`jsonb_build_object('city_id',${cityExpr},'zone_id',${zoneExpr},'sector_id',${sectorExpr},'ward_id',${siteExpr},'city',${cityName},'zone',${zoneName},'ward',${siteName})`;
- const fields=self_attendance?`'self_attendance:'||pe.id::text AS emp_id,pe.id::text AS source_employee_id,pe.full_name AS name,pe.emp_code,pe.mobile AS phone,${attendanceBlockSql('pe.id')} AS is_attendance_blocked,
+ const fields=self_attendance?`'self_attendance:'||pe.id::text AS emp_id,pe.id::text AS source_employee_id,pe.full_name AS name,pe.emp_code,pe.mobile AS phone,NULLIF(to_jsonb(pe)->>'email','') AS email,${attendanceBlockSql('pe.id')} AS is_attendance_blocked,
   pe.city_id,pe.zone_id,COALESCE(w.sector_id,pe.ward_id) AS sector_id,w.ward_id,
   pe.selfie_url IS NOT NULL AS face_registered,COALESCE(roles.department,'Self Attendance') AS department,roles.designation,
   COALESCE(roles.department_ids,ARRAY[(SELECT department_id FROM department WHERE lower(trim(department_name))='self attendance' ORDER BY department_id LIMIT 1)]) AS department_ids,roles.designation_ids`
- :`e.emp_id::text AS emp_id,e.emp_id::text AS source_employee_id,e.name,e.emp_code,e.phone,c.city_id,z.zone_id,w.sector_id,w.ward_id,
+ :`e.emp_id::text AS emp_id,e.emp_id::text AS source_employee_id,e.name,e.emp_code,e.phone,NULLIF(to_jsonb(e)->>'email','') AS email,c.city_id,z.zone_id,w.sector_id,w.ward_id,
   e.face_embedding IS NOT NULL AS face_registered,dept.department_name AS department,des.designation_name AS designation,ARRAY[dept.department_id] AS department_ids,ARRAY[des.designation_id] AS designation_ids`;
  const directory=self_attendance?`self_attendance_employees pe LEFT JOIN wards w ON w.ward_id=COALESCE(pe.kothi_id,pe.ward_id)
   LEFT JOIN zones z ON z.zone_id=pe.zone_id LEFT JOIN cities c ON c.city_id=pe.city_id
