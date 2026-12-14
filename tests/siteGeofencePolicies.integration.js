@@ -19,6 +19,7 @@ test('site policies override global in both punch validation and app status; sco
  const settings=load('utils/selfAttendanceFeatureSettings.js',{'../config/db':pool,fs,path});
  await settings.ensureSelfAttendanceFeatureSettingsSchema();
  const migration=fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_site_geofence_policies.sql'),'utf8');await db.exec(migration);await db.exec(migration);
+ const coordMigration=fs.readFileSync(path.join(__dirname,'../db/migrations/20261214_site_geofence_coordinates.sql'),'utf8');await db.exec(coordMigration);await db.exec(coordMigration);
  const api=load('controllers/selfAttendanceGeofenceController.js',{'../config/db':pool,'../utils/logger':{error:console.error,warn(){}},'../utils/selfAttendanceAccess':{},'../utils/geofencing':load('utils/geofencing.js',{'../config/db':pool}),'../utils/selfAttendanceGeofenceSchema':{ensureSelfAttendanceGeofenceSchema:async()=>{}},'../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},'../utils/selfAttendanceFeatureSettings':settings,'../utils/selfAttendancePushService':{},'../utils/smsNotifier':{}});
  const permissions=load('middleware/permissionMiddleware.js',{'../config/db':pool,'../utils/userCityAccess':{fetchUserCityAccess:async()=>({all:false,ids:[1]})}});
  const sites=load('routes/selfAttendanceSiteGeofencePolicies.js',{'../utils/selfAttendanceGeofenceSchema':{ensureSelfAttendanceGeofenceSchema:async()=>{}},express,'../config/db':pool,'../middleware/permissionMiddleware':permissions,'../utils/selfAttendanceFeatureSettings':settings});
@@ -50,5 +51,22 @@ test('site policies override global in both punch validation and app status; sco
  await db.exec(`CREATE FUNCTION reject_policy_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test audit failure'; END $$;CREATE TRIGGER reject_policy_audit BEFORE INSERT ON self_attendance_geofence_site_policy_logs FOR EACH ROW EXECUTE FUNCTION reject_policy_audit();`);
  assert.equal((await save(3,'required')).code,500);assert.equal((await validate(3)).allowed,true,'failed audit rolls back enforcement change');
  await db.query('UPDATE self_attendance_employees SET is_active=FALSE WHERE id=$1',[id(3)]);assert.equal((await validate(3)).allowed,false);
+
+ // Site-level lat/lng geofence: employees on that site automatically match; other sites are isolated
+ await db.exec('DROP TRIGGER reject_policy_audit ON self_attendance_geofence_site_policy_logs');
+ await db.query('DELETE FROM self_attendance_geofences');
+ await db.query('UPDATE self_attendance_employees SET is_active=TRUE WHERE id=$1',[id(3)]);
+ assert.equal((await request(app,base+'/1',{method:'PATCH',body:{policy:'required',latitude:95,longitude:75,expected_updated_at:null}})).code,400);
+ assert.equal((await request(app,base+'/1',{method:'PATCH',body:{policy:'required',latitude:22.7196,longitude:75.8577,radius_meters:10,expected_updated_at:null}})).code,400);
+ const siteEnableRes=await request(app,base+'/1',{method:'PATCH',body:{policy:'required',latitude:22.7196,longitude:75.8577,radius_meters:150,expected_updated_at:null}});
+ assert.equal(siteEnableRes.code,200);
+ assert.equal((await request(app,base+'/3',{method:'PATCH',body:{policy:'required',latitude:23.0,longitude:76.0,radius_meters:150,expected_updated_at:null}})).code,200);
+ assert.equal((await validate(1,22.7196,75.8577)).allowed,true,'assigned site employee punches automatically with site lat/lng');
+ assert.equal((await validate(1,22.8,75.9)).code,'SELF_ATTENDANCE_GEOFENCE_OUTSIDE','assigned site employee outside radius is blocked');
+ assert.equal((await validate(3,22.7196,75.8577)).code,'SELF_ATTENDANCE_GEOFENCE_OUTSIDE','other site employee cannot punch at site 1 coordinates');
+ assert.equal((await validate(3,23.0,76.0)).allowed,true,'other site employee can punch at their own site 3 coordinates');
+ const siteList=(await request(app,base)).body.data;
+ assert.equal(siteList.find(s=>s.site_id===1).approved_accounts,1,'site geofence covers all active accounts on that site');
+ assert.equal(siteList.find(s=>s.site_id===1).latitude,22.7196);
  }finally{await db.close();}
 });

@@ -1,0 +1,4 @@
+ALTER TABLE self_attendance_geofence_site_policies
+  ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS radius_meters INTEGER;

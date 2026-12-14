@@ -5,6 +5,7 @@ const { getDistance } = require("../utils/geofencing");
 const { ensureSelfAttendanceGeofenceSchema } = require("../utils/selfAttendanceGeofenceSchema");
 const { ensureSelfAttendanceLeaveSchema } = require("../utils/selfAttendanceLeaveSchema");
 const {
+  ensureSelfAttendanceFeatureSettingsSchema,
   getSelfAttendanceFeatureSettings,
   getSelfAttendanceGeofencePolicy,
   setSelfAttendanceGeofenceEnforcement,
@@ -88,14 +89,36 @@ const getSelfAttendanceScope = async (selfAttendanceId, clientRef = pool) => {
 };
 
 const getActiveSelfAttendanceGeofences = async (selfAttendanceId, clientRef = pool) => {
-  const { rows } = await clientRef.query(
-    `SELECT *
-     FROM self_attendance_geofences
-     WHERE self_attendance_id = $1 AND is_active = TRUE
-     ORDER BY approved_at DESC, created_at DESC`,
-    [selfAttendanceId]
-  );
-  return rows;
+  await ensureSelfAttendanceFeatureSettingsSchema();
+  const [individualRes, siteRes] = await Promise.all([
+    clientRef.query(
+      `SELECT *
+       FROM self_attendance_geofences
+       WHERE self_attendance_id = $1 AND is_active = TRUE
+       ORDER BY approved_at DESC, created_at DESC`,
+      [selfAttendanceId]
+    ),
+    clientRef.query(
+      `SELECT
+         ('site-' || s.site_id) AS id,
+         s.site_id,
+         s.latitude,
+         s.longitude,
+         COALESCE(s.radius_meters, $2) AS radius_meters,
+         s.updated_at AS approved_at,
+         NULL::uuid AS source_request_id,
+         'site' AS source_type
+       FROM self_attendance_employees p
+       JOIN self_attendance_geofence_site_policies s ON s.site_id = p.kothi_id
+       WHERE p.id = $1
+         AND p.is_active = TRUE
+         AND s.policy = 'required'
+         AND s.latitude IS NOT NULL
+         AND s.longitude IS NOT NULL`,
+      [selfAttendanceId, DEFAULT_GEOFENCE_RADIUS_METERS]
+    ),
+  ]);
+  return [...siteRes.rows, ...individualRes.rows];
 };
 
 const findNearestSelfAttendanceGeofence = (geofences = [], latitude, longitude) => {
@@ -166,6 +189,7 @@ const buildStatusPayload = ({ activeGeofences = [], pendingRequest, latitude, lo
       radius_meters: Number(geofence.radius_meters || DEFAULT_GEOFENCE_RADIUS_METERS),
       approved_at: geofence.approved_at,
       source_request_id: geofence.source_request_id || null,
+      ...(geofence.source_type ? { source_type: geofence.source_type } : {}),
     })),
     pending_request: pendingRequest
       ? {

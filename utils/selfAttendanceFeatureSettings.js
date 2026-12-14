@@ -24,6 +24,7 @@ const ensureSelfAttendanceFeatureSettingsSchema = async () => {
           ON CONFLICT (id) DO NOTHING
         `);
         await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_site_geofence_policies.sql'),'utf8'));
+        await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261214_site_geofence_coordinates.sql'),'utf8'));
         await client.query("COMMIT");
       } catch (error) {
         await client.query("ROLLBACK");

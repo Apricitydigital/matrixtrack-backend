@@ -301,6 +301,7 @@ async function runMigrations() {
     // after all table additions, inside the same deployment transaction.
     await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-feature-settings'))");
     await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261202_site_geofence_policies.sql'),'utf8'));
+    await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261214_site_geofence_coordinates.sql'),'utf8'));
     client.setStep('refresh workforce merge dependency triggers');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('matrixtrack-workforce-schema'))");
     if((await client.query("SELECT to_regclass('workforce_merge_audit') IS NOT NULL AND to_regclass('workforce_employee_aliases') IS NOT NULL AS ready")).rows[0]?.ready)
