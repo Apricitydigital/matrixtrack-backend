@@ -6,7 +6,6 @@ const socketio = require('../utils/socket');
 const { decryptAadhar } = require('../utils/encryption');
 const bcrypt = require('bcryptjs');
 const { sendSms } = require('../utils/smsNotifier');
-const { ensureSelfAttendanceDesignation } = require('../utils/selfAttendanceDesignation');
 const { resolveSelfAttendanceLocation } = require('../utils/selfAttendanceLocation');
 const { buildScopedSelfAttendanceRequestFilters, employeeMasterCode } = require('../utils/selfAttendanceRequestFilters');
 const { findSelfAttendanceIdentityConflict } = require('../utils/selfAttendanceIdentity');
@@ -520,56 +519,8 @@ const approveRequest = async (req, res) => {
       ]);
     }
 
-    // 3d. Sync to employee table (Employee Master)
-    try {
-      let plainAadhar = request.aadhar_number;
-      if (request.aadhar_number) {
-        try {
-          plainAadhar = decryptAadhar(request.aadhar_number);
-        } catch (_e) {
-          plainAadhar = request.aadhar_number;
-        }
-      }
-
-      const empCodeVal = String(request.emp_code || '').trim() || `EMP-${request.mobile ? request.mobile.slice(-6) : request.id.slice(0, 8)}`;
-      const targetWardId = resolvedLoc.employee_ward_id;
-      if (!targetWardId) {
-        throw new Error(`Cannot sync to employee master: no valid ward found for location (zone: ${request.zone_id}, sector: ${resolvedLoc.ward_id})`);
-      }
-
-      const { designationId: defaultDesignationId } = await ensureSelfAttendanceDesignation(client);
-
-      const empUpsertQuery = `
-        INSERT INTO employee (emp_code, name, phone, ward_id, designation_id, aadhar_no, aadhar_url, face_embedding, self_attendance_enabled)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
-        ON CONFLICT (emp_code) DO UPDATE SET
-          designation_id = EXCLUDED.designation_id,
-          name = EXCLUDED.name,
-          phone = EXCLUDED.phone,
-          ward_id = COALESCE(EXCLUDED.ward_id, employee.ward_id),
-          aadhar_no = COALESCE(EXCLUDED.aadhar_no, employee.aadhar_no),
-          aadhar_url = COALESCE(EXCLUDED.aadhar_url, employee.aadhar_url),
-          face_embedding = COALESCE(EXCLUDED.face_embedding, employee.face_embedding),
-          self_attendance_enabled = true
-      `;
-
-      await client.query(empUpsertQuery, [
-        empCodeVal,
-        request.full_name,
-        request.mobile || '',
-        targetWardId,
-        defaultDesignationId,
-        plainAadhar,
-        request.aadhar_doc_url || null,
-        request.selfie_url || null
-      ]);
-      logger.info(`[Supervisor] Synced approved request ${id} to employee table (Employee Master)`);
-    } catch (empSyncErr) {
-      logger.error(`[Supervisor] Error syncing approved request ${id} to employee table:`, empSyncErr);
-      throw empSyncErr; // Do not approve without its Self Attendance master mapping.
-    }
-
-
+    // Self Attendance accounts stay in self_attendance_employees with their UUID;
+    // Employee Master includes them via the read-only directory projection.
     // 4. Log the action
     await client.query(`
       INSERT INTO self_punch_request_logs (request_id, action, performed_by_type, performed_by_id, note)

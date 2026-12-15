@@ -212,7 +212,7 @@ test('Self-punch approval handles legacy and canonical location mappings without
     assert.equal(logRow.performed_by_type, 'admin');
   });
 
-  await t.test('actual approval handler accepts a NULL Sector and links Employee Master to the selected physical Ward',async()=>{
+  await t.test('actual approval handler accepts a NULL Sector and creates only the Self Attendance account without duplicating Employee Master',async()=>{
     const id='2292f9ea-0ec5-4a1e-8b9d-e49a1a1507d5';
     await db.query('UPDATE wards SET sector_id=NULL WHERE ward_id=1590');
     await db.query(`INSERT INTO self_punch_requests(id,full_name,mobile,email,aadhar_number,city_id,zone_id,ward_id,kothi_id,emp_code,status)
@@ -224,7 +224,6 @@ test('Self-punch approval handles legacy and canonical location mappings without
       '../utils/logger':quiet,'../utils/s3SelfPunch':{},'../utils/socket':{getIO:()=>({emit(){}})},
       '../utils/encryption':{decryptAadhar:value=>value},bcryptjs:bcrypt,
       '../utils/smsNotifier':{sendSms:async()=>{smsCalls++;}},
-      '../utils/selfAttendanceDesignation':{ensureSelfAttendanceDesignation},
       '../utils/selfAttendanceLocation':{resolveSelfAttendanceLocation},
       '../utils/selfAttendanceRequestFilters':require('../utils/selfAttendanceRequestFilters'),
       '../utils/selfAttendanceIdentity':{findSelfAttendanceIdentityConflict:async()=>null},
@@ -238,7 +237,7 @@ test('Self-punch approval handles legacy and canonical location mappings without
     assert.equal(res.code,200);assert.equal(res.body.success,true);
     const profile=(await db.query('SELECT ward_id,kothi_id,password_hash FROM self_attendance_employees WHERE id=$1',[id])).rows[0];
     assert.equal(profile.ward_id,null);assert.equal(profile.kothi_id,1590);assert.ok(profile.password_hash);
-    assert.equal((await db.query("SELECT ward_id FROM employee WHERE emp_code='FLAT-NEW'")).rows[0].ward_id,1590);
+    assert.equal((await db.query("SELECT 1 FROM employee WHERE emp_code='FLAT-NEW'")).rows.length,0);
     assert.equal(smsCalls,1,'Only the isolated provider stub was invoked');
   });
 });
