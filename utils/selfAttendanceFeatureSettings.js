@@ -25,6 +25,8 @@ const ensureSelfAttendanceFeatureSettingsSchema = async () => {
         `);
         await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_site_geofence_policies.sql'),'utf8'));
         await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261214_site_geofence_coordinates.sql'),'utf8'));
+        await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261215_employee_geofence_exemptions.sql'),'utf8'));
+        await client.query(fs.readFileSync(path.join(__dirname,'../db/migrations/20261215_site_wfh_geofencing.sql'),'utf8'));
         await client.query("COMMIT");
       } catch (error) {
         await client.query("ROLLBACK");
@@ -84,9 +86,22 @@ const setSelfAttendanceGeofenceEnforcement = async ({
 const getSelfAttendanceGeofencePolicy=async(selfAttendanceId,clientRef=pool)=>{
  await ensureSelfAttendanceFeatureSettingsSchema();
  const row=(await clientRef.query(`SELECT p.kothi_id AS site_id,COALESCE(s.policy,'default') AS site_policy,
-  CASE s.policy WHEN 'required' THEN TRUE WHEN 'optional' THEN FALSE ELSE COALESCE(g.geofence_enforcement_enabled,FALSE) END AS geofence_enforcement_enabled,
-  CASE WHEN s.site_id IS NULL THEN 'global' ELSE 'site' END AS policy_source
+  CASE WHEN wfh.declared OR exemption.exempt THEN FALSE
+       ELSE CASE s.policy WHEN 'required' THEN TRUE WHEN 'optional' THEN FALSE
+                 ELSE COALESCE(g.geofence_enforcement_enabled,FALSE) END END AS geofence_enforcement_enabled,
+  CASE WHEN wfh.declared THEN 'site_wfh'
+       WHEN exemption.exempt THEN 'employee_exemption'
+       WHEN s.site_id IS NULL THEN 'global' ELSE 'site' END AS policy_source
   FROM self_attendance_employees p LEFT JOIN self_attendance_geofence_site_policies s ON s.site_id=p.kothi_id
+  LEFT JOIN LATERAL (
+    SELECT exempt FROM self_attendance_geofence_exemption_events
+    WHERE employee_id=p.id AND site_id=p.kothi_id ORDER BY id DESC LIMIT 1
+  ) exemption ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT declared FROM self_attendance_site_wfh_events
+    WHERE site_id=p.kothi_id AND wfh_date=(statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+    ORDER BY id DESC LIMIT 1
+  ) wfh ON TRUE
   LEFT JOIN self_attendance_feature_settings g ON g.id=1 WHERE p.id=$1 AND p.is_active=TRUE`,[selfAttendanceId])).rows[0];
  return row||null;
 };

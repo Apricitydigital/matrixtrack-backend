@@ -8,14 +8,16 @@ function load(relative,deps){const file=path.join(__dirname,'..',relative),modul
 async function fixture(run){const db=new PGlite();let enabled=true;const forbidden=()=>{throw Error('Unexpected write/provider call');};
  try{
   await db.exec(`CREATE TABLE self_attendance_geofences(id UUID DEFAULT gen_random_uuid(),self_attendance_id UUID,is_active BOOLEAN DEFAULT TRUE,latitude NUMERIC,longitude NUMERIC,radius_meters INT,approved_at TIMESTAMPTZ DEFAULT NOW(),created_at TIMESTAMPTZ DEFAULT NOW());
-    CREATE TABLE self_attendance_geofence_requests(id UUID DEFAULT gen_random_uuid(),self_attendance_id UUID,status TEXT,latitude NUMERIC,longitude NUMERIC,created_at TIMESTAMPTZ DEFAULT NOW());`);
+    CREATE TABLE self_attendance_geofence_requests(id UUID DEFAULT gen_random_uuid(),self_attendance_id UUID,status TEXT,latitude NUMERIC,longitude NUMERIC,created_at TIMESTAMPTZ DEFAULT NOW());
+    CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,kothi_id INT,is_active BOOLEAN);
+    CREATE TABLE self_attendance_geofence_site_policies(site_id INT,policy TEXT,latitude FLOAT,longitude FLOAT,radius_meters INT,updated_at TIMESTAMPTZ);`);
   const pool={query:db.query.bind(db)};
   const geofencing=load('utils/geofencing.js',{'../config/db':pool});
   const api=load('controllers/selfAttendanceGeofenceController.js',{
    '../config/db':pool,'../utils/logger':{info(){},warn(){},error:forbidden},'../utils/selfAttendanceAccess':{buildVisibilityScope:forbidden},
    '../utils/geofencing':geofencing,'../utils/selfAttendanceGeofenceSchema':{ensureSelfAttendanceGeofenceSchema:async()=>{}},
    '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
-   '../utils/selfAttendanceFeatureSettings':{getSelfAttendanceFeatureSettings:async()=>({geofence_enforcement_enabled:enabled}),getSelfAttendanceGeofencePolicy:async()=>({geofence_enforcement_enabled:enabled}),setSelfAttendanceGeofenceEnforcement:forbidden},
+   '../utils/selfAttendanceFeatureSettings':{ensureSelfAttendanceFeatureSettingsSchema:async()=>{},getSelfAttendanceFeatureSettings:async()=>({geofence_enforcement_enabled:enabled}),getSelfAttendanceGeofencePolicy:async()=>({geofence_enforcement_enabled:enabled}),setSelfAttendanceGeofenceEnforcement:forbidden},
    '../utils/selfAttendancePushService':{sendPushToSelfAttendances:forbidden},'../utils/smsNotifier':{sendSms:forbidden},
   });
   const validate=(latitude,longitude)=>api.validateSelfAttendanceGeofenceAccess({selfAttendanceId:person,latitude,longitude,clientRef:pool});

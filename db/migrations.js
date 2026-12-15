@@ -302,6 +302,18 @@ async function runMigrations() {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-feature-settings'))");
     await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261202_site_geofence_policies.sql'),'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261214_site_geofence_coordinates.sql'),'utf8'));
+    await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261215_employee_geofence_exemptions.sql'),'utf8'));
+    await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261215_site_wfh_geofencing.sql'),'utf8'));
+    await client.query(`DO $$ BEGIN
+      IF to_regclass('permissions') IS NOT NULL THEN
+        INSERT INTO permissions (module, action, label)
+        VALUES ('self-attendance-geofence-exemptions', 'view', 'View Employee Geofence Exemptions'),
+               ('self-attendance-geofence-exemptions', 'write', 'Manage Employee Geofence Exemptions'),
+               ('self-attendance-site-wfh', 'view', 'View Site WFH Declarations'),
+               ('self-attendance-site-wfh', 'write', 'Manage Site WFH Declarations')
+        ON CONFLICT (module, action) DO NOTHING;
+      END IF;
+    END $$`);
     client.setStep('refresh workforce merge dependency triggers');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('matrixtrack-workforce-schema'))");
     if((await client.query("SELECT to_regclass('workforce_merge_audit') IS NOT NULL AND to_regclass('workforce_employee_aliases') IS NOT NULL AS ready")).rows[0]?.ready)

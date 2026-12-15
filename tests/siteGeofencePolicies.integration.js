@@ -68,5 +68,109 @@ test('site policies override global in both punch validation and app status; sco
  const siteList=(await request(app,base)).body.data;
  assert.equal(siteList.find(s=>s.site_id===1).approved_accounts,1,'site geofence covers all active accounts on that site');
  assert.equal(siteList.find(s=>s.site_id===1).latitude,22.7196);
+
+ const exemptions=load('routes/selfAttendanceGeofenceExemptionRoutes.js',{
+  express,'../config/db':pool,'../middleware/permissionMiddleware':permissions,
+  '../utils/selfAttendanceFeatureSettings':settings,
+  '../middleware/authMiddleware':(req,res,next)=>{req.user={user_id:Number(req.headers['x-user'])};next();},
+  '../middleware/cityScope':{attachCityScope:(req,res,next)=>{req.cityScope={all:false,ids:[1]};next();}},
+ });
+ await db.query(`UPDATE users SET permissions='{"modules":{"self_attendance_geofence_exemptions":"write"}}' WHERE user_id=2`);
+ await db.query(`INSERT INTO users VALUES(6,'reader@example.test','admin',FALSE,'{"modules":{"self_attendance_geofence_exemptions":"view"}}'),
+  (7,'no-access@example.test','admin',FALSE,'{"modules":{}}'),
+  (8,'rbac@example.test','supervisor',FALSE,NULL),
+  (9,'wrong-city@example.test','supervisor',FALSE,NULL)`);
+ await db.exec(`
+  CREATE TABLE permissions(id INT PRIMARY KEY,module TEXT,action TEXT);
+  CREATE TABLE role_permissions(role_id INT,permission_id INT);
+  CREATE TABLE user_roles(user_id INT,role_id INT);
+  CREATE TABLE user_permissions(user_id INT,permission_id INT,city_id INT);
+  INSERT INTO permissions VALUES(1,'self-attendance-geofence-exemptions','write');
+  INSERT INTO user_permissions VALUES(8,1,1),(9,1,2);
+ `);
+ await db.query("UPDATE self_attendance_employees SET kothi_id=1 WHERE id=$1",[id(4)]);
+ const exemptionApp=express();exemptionApp.use(express.json());exemptionApp.use('/exemptions',exemptions);
+ const employeeUrl='/exemptions/1/employees/'+id(1);
+ const change=(exempt,expected_version,reason,user=2,url=employeeUrl)=>request(exemptionApp,url,{method:'PATCH',user,body:{exempt,expected_version,reason}});
+ assert.equal((await request(exemptionApp,'/exemptions',{user:7})).code,403);
+ assert.equal((await request(exemptionApp,'/exemptions',{user:5})).code,403);
+ assert.equal((await request(exemptionApp,'/exemptions',{user:6})).code,200);
+ assert.ok((await request(exemptionApp,'/exemptions',{user:8})).body.data.length > 0);
+ assert.deepEqual((await request(exemptionApp,'/exemptions',{user:9})).body.data,[]);
+ assert.equal((await change(true,null,'Wrong city',9)).code,404);
+ assert.equal((await change(true,null,'Read-only',6)).code,403);
+ assert.equal((await change(true,null,'Wrong site',2,'/exemptions/2/employees/'+id(1))).code,404);
+ assert.equal((await change(true,null,'Site off',2,'/exemptions/2/employees/'+id(2))).code,409);
+ assert.equal((await change(true,null,' ')).code,400);
+ assert.equal((await change(true,null,'Temporary alternate assignment')).code,200);
+ assert.equal((await validate(1,22.8,75.9)).allowed,true);
+ assert.equal((await validate(4,22.8,75.9)).allowed,false,'colleague at the same site still fails outside the boundary');
+ await api.getMyGeofenceStatus({self_attendance:{self_attendance_id:id(1)},query:{}},statusRes);
+ assert.equal(statusRes.body.data.policy_source,'employee_exemption');
+ assert.equal(statusRes.body.data.geofence_enforcement_enabled,false);
+ await db.query('UPDATE self_attendance_employees SET kothi_id=3 WHERE id=$1',[id(1)]);
+ assert.equal((await validate(1,22.8,75.9)).allowed,false,'exemption does not transfer to another site');
+ await db.query('UPDATE self_attendance_employees SET kothi_id=1 WHERE id=$1',[id(1)]);
+ const directoryResult=await request(exemptionApp,'/exemptions/1/employees?search=Worker%20A',{user:6});
+ assert.equal(directoryResult.code,200);
+ assert.equal(directoryResult.body.data.length,1);
+ const [worker]=directoryResult.body.data;
+ assert.equal(worker.exempt,true);
+ assert.equal((await change(false,null,'Stale edit')).code,409);
+ assert.equal((await change(false,worker.version,'Back to assigned location')).code,200);
+ assert.equal((await validate(1,22.8,75.9)).allowed,false);
+ const history=(await request(exemptionApp,employeeUrl+'/history',{user:6})).body.data;
+ assert.deepEqual(history.map(entry=>[entry.exempt,entry.reason,entry.actor_user_id,entry.actor_email]),[
+  [false,'Back to assigned location',2,'operator@example.test'],
+  [true,'Temporary alternate assignment',2,'operator@example.test'],
+ ]);
+ assert.ok(history.every(entry=>Number.isFinite(Date.parse(entry.created_at))));
+
+ await db.exec(`
+   INSERT INTO users VALUES
+     (10,'wfh-writer@example.test','supervisor',FALSE,NULL),
+     (11,'wfh-reader@example.test','admin',FALSE,'{"modules":{"self_attendance_site_wfh":"view"}}');
+   INSERT INTO permissions VALUES(2,'self-attendance-site-wfh','write');
+   INSERT INTO user_permissions VALUES(10,2,1);
+ `);
+ const wfh='/exemptions/site-wfh';
+ const dates=(await db.query(`
+   SELECT d::text AS today, (d + 1)::text AS tomorrow, (d - 1)::text AS yesterday
+   FROM (SELECT (statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date AS d) clock
+ `)).rows[0];
+ const dayUrl=wfh+'/1/'+dates.today;
+ const declare=(url, declared, expected_version, reason, user=10)=>request(exemptionApp,url,{
+  method:'PATCH',user,body:{declared,expected_version,reason},
+ });
+ assert.equal((await request(exemptionApp,wfh,{user:1})).code,200,'Super Admin can access WFH');
+ assert.equal((await request(exemptionApp,wfh,{user:2})).code,403,'employee exemption permission does not grant WFH');
+ assert.equal((await request(exemptionApp,wfh,{user:11})).body.today,dates.today);
+ assert.equal((await declare(dayUrl,true,null,'Office closed',11)).code,403);
+ assert.equal((await declare(wfh+'/99/'+dates.today,true,null,'Outside city')).code,404);
+ assert.equal((await declare(wfh+'/1/2026-02-30',true,null,'Invalid date')).code,400);
+ assert.equal((await declare(wfh+'/1/'+dates.yesterday,true,null,'Too late')).code,400);
+ assert.equal((await declare(wfh+'/1/'+dates.tomorrow,true,null,'Tomorrow only')).code,200);
+ assert.equal((await validate(1,22.8,75.9)).allowed,false,'tomorrow does not disable today');
+ assert.equal((await declare(dayUrl,true,null,'Office closed')).code,200);
+ assert.equal((await validate(1,null,null)).allowed,true);
+ assert.equal((await validate(4,22.8,75.9)).allowed,true,'every employee on declared site is exempt');
+ assert.equal((await validate(3,22.8,75.9)).allowed,false,'other site remains enforced');
+ await api.getMyGeofenceStatus({self_attendance:{self_attendance_id:id(1)},query:{}},statusRes);
+ assert.equal(statusRes.body.data.policy_source,'site_wfh');
+ assert.equal(statusRes.body.data.geofence_enforcement_enabled,false);
+ const declared=(await request(exemptionApp,dayUrl,{user:11})).body.data[0];
+ assert.equal((await declare(dayUrl,true,declared.id,'Updated reason')).code,200);
+ assert.equal((await declare(dayUrl,false,declared.id,'Stale cancel')).code,409);
+ const updated=(await request(exemptionApp,dayUrl,{user:11})).body.data[0];
+ assert.equal((await declare(dayUrl,false,updated.id,'Office reopened')).code,200);
+ assert.equal((await validate(1,22.8,75.9)).allowed,false,'cancellation restores normal geofencing');
+ const audit=(await request(exemptionApp,dayUrl,{user:11})).body.data;
+ assert.deepEqual(audit.map(event=>[event.declared,event.reason,event.actor_email]),[
+  [false,'Office reopened','wfh-writer@example.test'],
+  [true,'Updated reason','wfh-writer@example.test'],
+  [true,'Office closed','wfh-writer@example.test'],
+ ]);
+ await db.query("INSERT INTO self_attendance_site_wfh_events(site_id,wfh_date,declared,reason,actor_user_id,actor_email) VALUES(1,$1,true,'Expired',1,'admin@gmail.com')",[dates.yesterday]);
+ assert.equal((await validate(1,22.8,75.9)).allowed,false,'yesterday expires without a reset job');
  }finally{await db.close();}
 });

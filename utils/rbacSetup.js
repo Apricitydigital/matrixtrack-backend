@@ -2,6 +2,30 @@ const pool = require("../config/db");
 
 const BASE_PERMISSIONS = [
   {
+    module: "self-attendance-site-wfh",
+    action: "view",
+    label: "View Site WFH Declarations",
+    description: "View site work-from-home dates and change history",
+  },
+  {
+    module: "self-attendance-site-wfh",
+    action: "write",
+    label: "Manage Site WFH Declarations",
+    description: "Declare, edit or cancel work-from-home dates for assigned sites",
+  },
+  {
+    module: "self-attendance-geofence-exemptions",
+    action: "view",
+    label: "View Employee Geofence Exemptions",
+    description: "View employee geofence exemptions and change history",
+  },
+  {
+    module: "self-attendance-geofence-exemptions",
+    action: "write",
+    label: "Manage Employee Geofence Exemptions",
+    description: "Disable or restore employee geofencing for assigned sites",
+  },
+  {
     module: "users",
     action: "view",
     label: "View Users",

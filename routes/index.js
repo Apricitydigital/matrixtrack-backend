@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 router.use('/admin/attendance-email-reports', require('./attendanceEmailReportRoutes'));
 router.use('/admin/site-attendance-reminders', require('./siteAttendanceReminderRoutes'));
+router.use('/admin/self-attendance-geofence-exemptions', require('./selfAttendanceGeofenceExemptionRoutes'));
 
 // Middleware
 const authenticateUser = require("../middleware/authMiddleware");

@@ -38,6 +38,8 @@ function fixture(){
  const route=(url,name,method='get')=>{const r=express.Router();r.use(auth);r[method](url,handler(name));return r;};
  const specific={
   './selfAttendanceRoutes':selfRoutes,
+  './employeeRegistrationRequestRoutes':{app:express.Router(),admin:express.Router()},
+  './selfAttendanceGeofenceExemptionRoutes':route('/site-wfh','siteWfh'),
   './supervisorAttendanceRoutes':route('/sites','supervisorSites'),
   './registerAttendanceRoutes':route('/requests','registerRequest','post'),
   './selfAttendanceEmployeeBlockRoutes':route('/:id','changeBlock','patch'),
@@ -86,6 +88,8 @@ test('real route mounts keep supervisor/register/weekly-off/cutoff endpoints ahe
 });
 test('admin block/report aliases and combined-report filters survive Express query and JSON parsing',async()=>{
  const f=fixture();
+ assert.equal((await f.request('/api/admin/self-attendance-geofence-exemptions/site-wfh')).code,200);
+ assert.equal(f.seen.at(-1).name,'siteWfh');
  assert.equal((await f.request('/api/admin/professional-employee-blocks/'+id,{method:'PATCH',body:{is_blocked:true,expected_blocked:false,reason:'Audit fixture'}})).code,200);
  assert.equal(f.seen.at(-1).name,'changeBlock');assert.equal(f.seen.at(-1).body.is_blocked,true);
  const report=await f.request('/api/admin/professional-attendance?professional_id='+id);
