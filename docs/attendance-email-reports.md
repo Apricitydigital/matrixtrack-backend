@@ -15,7 +15,7 @@ Defaults: **MatrixTrack Update**, daily **20:00 IST**, late arrival strictly aft
 - A system auto-closed punch is **manual punch-out missed (auto-closed)**. Legacy auto-close address markers are supported.
 - No punch-in (including leave/off/holiday without attendance) is not counted as missing punch-out.
 - Each covered employee is counted once across sites. Counts across sections can overlap. Attendance's recorded site takes precedence over current posting for punches; current posting is used when no accepted attendance exists today.
-- The email contains summary counts and the matching exceptions, rather than every attendance record. Zero-exception updates are also sent.
+- The email contains summary counts and the matching exceptions, rather than every attendance record. Zero-exception updates are also sent. When late arrivals are enabled and the late count is zero, the report says “Nobody is late.”
 - Prior-month blocked attendance follows existing report visibility. Preview never modifies attendance.
 
 ## Backend setup and deployment

@@ -242,7 +242,7 @@ function render(s) {
   const cutoffTime = `${cutoffHour % 12 || 12}:${s.cutoff.slice(3)} ${cutoffHour < 12 ? 'AM' : 'PM'}`;
   const reportTime = new Date(s.as_of).toLocaleTimeString('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
   const summary = [`Covered employees: ${s.covered}`,`Employees with punch-in: ${s.present}`];
-  if (s.include_late) summary.push(`Arrived after ${cutoffTime} (IST): ${s.late}`);
+  if (s.include_late) summary.push(`Arrived after ${cutoffTime} (IST): ${s.late}${s.late === 0 ? ' — Nobody is late.' : ''}`);
   if (s.include_punchout) summary.push(`Punch-out pending as of ${reportTime} (IST): ${s.pending}`,`Manual punch-out missed (system auto-closed): ${s.auto_closed}`);
   const status = p => [s.include_late && p.late ? 'Late arrival':null,s.include_punchout && p.pending ? 'Punch-out pending':null,s.include_punchout && p.auto_out ? 'Manual punch-out missed (auto-closed)':null].filter(Boolean).join('; ');
   const note = 'Status as of the time shown (IST). Open punches may be ongoing duties, including night shifts. No punch-in is not counted as missing punch-out. Section counts may overlap.';

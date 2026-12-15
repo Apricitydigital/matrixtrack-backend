@@ -61,6 +61,29 @@ test('mixed site coverage, strict 10:00 cutoff, timezone, inactive/mirrored/reje
   assert.equal((await f.flow.preview(r,now,[1])).late,3,'Fractional seconds after cutoff are late');
  }finally{await f.db.close();}
 });
+test('late-only emails say nobody is late at zero and list only late employees otherwise',async()=>{
+ const f=await fixture();try{
+  const r=await f.flow.save(null,{
+   ...config(),include_punchout:false,sites:[
+    {site_id:1,mode:'selected',employees:[`self:${id(1)}`,`self:${id(2)}`,`self:${id(6)}`]},
+    {site_id:2,mode:'all',employees:[]}
+   ]
+  },1,[1]);
+  await f.flow.dispatch(r.id,{manual:true,cities:[1],now:'2026-12-13T04:30:00Z'});
+  const [, ,text,html]=f.mails[0];
+  for(const body of [text,html]){
+   assert.match(body,/Covered employees: 5/);
+   assert.match(body,/Employees with punch-in: 2/);
+   assert.match(body,/Arrived after 10:00 AM \(IST\): 0 — Nobody is late\./);
+   assert.doesNotMatch(body,/Person [2456]|img src=x/);
+  }
+  const late = f.module.render(await f.flow.preview(r,'2026-12-13T04:37:10Z',[1]));
+  for(const body of [late.text,late.html]){
+   assert.match(body,/Person 2.*Late arrival/);
+   assert.doesNotMatch(body,/Person [456]|img src=x|Nobody is late/);
+  }
+ }finally{await f.db.close();}
+});
 test('reviewed identity aliases count once using the real existing report projection',async()=>{
  const f=await fixture();try{
   const group=require('../config/selfAttendanceRecordsIdentities')[0];
