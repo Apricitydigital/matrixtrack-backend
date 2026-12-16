@@ -44,7 +44,7 @@ app.get('/options',wrap(async(req,res)=>{
   res.json({success:true,sites,designations,uan_version:2});
 }));
 app.get('/',wrap(async(req,res)=>{
-  const rows=(await pool.query(`${service.details} WHERE r.submitted_by=$1 ORDER BY r.created_at DESC LIMIT 500`,[req.self_attendance.self_attendance_id])).rows;
+  const rows=await service.myRequests(pool,req.self_attendance.self_attendance_id);
   res.json({success:true,data:rows.map(service.safeRow)});
 }));
 app.post('/:id/correct',wrap(async(req,res)=>{

@@ -102,6 +102,27 @@ const coordinatorTables=`FROM self_attendance_designation_assignments a
  JOIN self_attendance_site_access site ON site.self_attendance_id=p.id
  WHERE p.is_active AND d.designation_name='HO Coordinator'`;
 const coordinatorAccess=coordinatorTables+' AND p.id=$1';
+const uncovered=`r.no_uan AND r.status='pending' AND r.ho_verified_at IS NULL
+ AND r.correction_reason IS NULL AND NOT EXISTS (SELECT 1 ${coordinatorTables}
+ AND site.kothi_id=r.ward_id AND p.id<>r.submitted_by)`;
+// Serialize assignment edits so simultaneous removals cannot each count the other reviewer.
+async function reviewerSites(db,actor){
+ await db.query("SELECT pg_advisory_xact_lock(hashtext('registration-reviewer-assignments'))");
+ return (await db.query(`SELECT site.kothi_id ${coordinatorAccess}`,[actor])).rows.map(r=>r.kothi_id);
+}
+async function checkCoverage(db,actor,sites){
+ if(!sites.length)return;
+ const {rows}=await db.query(`SELECT 1 FROM employee_registration_requests r
+   WHERE r.ward_id=ANY($1::int[]) AND r.submitted_by<>$2 AND ${uncovered} LIMIT 1`,[sites,actor]);
+ if(rows.length)fail('Assign another active HO Coordinator before removing coverage for pending UAN requests.',409);
+}
+async function myRequests(db,actor){
+ const {rows}=await db.query(`SELECT r.*, (${uncovered}) AS missing_reviewer
+   FROM (${details} WHERE r.submitted_by=$1 ORDER BY r.created_at DESC LIMIT 500) r
+   ORDER BY r.created_at DESC`,[actor]);
+ return rows.map(row=>row.missing_reviewer?{...row,correction_reason:
+   'No eligible HO Coordinator is assigned. Enter a UAN or ask admin to assign a replacement. Verification resumes automatically.'}:row);
+}
 async function requireReviewer(db,actor,row,lock=false){
  if(!row.no_uan)return;
  const eligible=await db.query(`SELECT 1 ${coordinatorTables}
@@ -140,9 +161,9 @@ async function returnForCorrection(db,actor,id,reason){
 }
 async function correct(db,actor,id,body){
  if(!uuid(id))fail('Invalid request.');
- const row=(await db.query(`SELECT * FROM employee_registration_requests WHERE id=$1
+ const row=(await db.query(`SELECT * FROM employee_registration_requests r WHERE id=$1
    AND submitted_by=$2 AND status='pending' AND no_uan AND ho_verified_at IS NULL
-   AND correction_reason IS NOT NULL FOR UPDATE`,[id,actor])).rows[0];
+   AND (correction_reason IS NOT NULL OR (${uncovered})) FOR UPDATE OF r`,[id,actor])).rows[0];
  if(!row)fail('Request unavailable or already corrected.',409);
  await assertSubmit(db,actor,row.ward_id);
  const noUan=body.no_uan===true;
@@ -155,4 +176,4 @@ async function correct(db,actor,id,body){
   correction_reason=NULL WHERE id=$1 RETURNING id`,[id,updated.uan,noUan])).rows[0];
 }
 function safeRow({aadhar_key,...row}){return row;}
-module.exports={requireReviewer,returnForCorrection,correct,canVerify,verificationQueue,verify,fail,positive,uuid,geography,details,validate,canSubmit,assertSubmit,validateMasters,assertNoDuplicate,lockIdentity,submit,review,assertReviewScope,safeRow};
+module.exports={reviewerSites,checkCoverage,myRequests,requireReviewer,returnForCorrection,correct,canVerify,verificationQueue,verify,fail,positive,uuid,geography,details,validate,canSubmit,assertSubmit,validateMasters,assertNoDuplicate,lockIdentity,submit,review,assertReviewScope,safeRow};

@@ -176,3 +176,25 @@ test('HTTP upload, scoped queue/document access, RBAC and approval work together
   assert.equal((await db.query('SELECT face_embedding FROM employee')).rows[0].face_embedding,null);
  }finally{await new Promise(r=>server.close(r));}
 }));
+test('last reviewer removal rolls back, inactive reviewer allows correction and replacement restores queue',()=>fixture(async({db,client,submit,transaction})=>{
+ const request=await submit(1,id(1),{uan:null,no_uan:true});
+ const remove=()=>transaction(async c=>{
+  const sites=await service.reviewerSites(c,id(2));
+  await c.query('DELETE FROM self_attendance_site_access WHERE self_attendance_id=$1',[id(2)]);
+  await service.checkCoverage(c,id(2),sites);
+ });
+ await assert.rejects(remove(),e=>e.status===409);
+ assert.equal((await service.verificationQueue(client,id(2))).length,1);
+ await db.query('UPDATE self_attendance_employees SET is_active=false WHERE id=$1',[id(2)]);
+ assert.equal((await service.myRequests(client,id(1)))[0].missing_reviewer,true);
+ await assert.rejects(transaction(c=>service.correct(c,id(1),request.id,{uan:'',no_uan:true})),e=>e.status===409);
+ await db.query('INSERT INTO self_attendance_designation_assignments VALUES($1,3)',[id(3)]);
+ await db.query('INSERT INTO self_attendance_site_access VALUES($1,10)',[id(3)]);
+ await db.query('UPDATE self_attendance_employees SET is_active=true WHERE id=$1',[id(2)]);
+ await remove();
+ assert.equal((await service.myRequests(client,id(1)))[0].correction_reason,null);
+ assert.equal((await service.verificationQueue(client,id(3)))[0].id,request.id);
+ await db.query('UPDATE self_attendance_employees SET is_active=false WHERE id=$1',[id(3)]);
+ await transaction(c=>service.correct(c,id(1),request.id,{uan:'001122334455'}));
+ assert.equal((await service.myRequests(client,id(1)))[0].uan,'001122334455');
+}));
