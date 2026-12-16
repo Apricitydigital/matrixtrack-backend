@@ -28,9 +28,15 @@ CREATE TABLE IF NOT EXISTS employee_registration_requests (
 ALTER TABLE employee_registration_requests
   ADD COLUMN IF NOT EXISTS uan TEXT CHECK (uan ~ '^[0-9]{12}$'),
   ADD COLUMN IF NOT EXISTS no_uan BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS ho_returned_by UUID REFERENCES self_attendance_employees(id),
+  ADD COLUMN IF NOT EXISTS ho_returned_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS correction_reason TEXT,
   ADD COLUMN IF NOT EXISTS ho_verified_by UUID REFERENCES self_attendance_employees(id),
   ADD COLUMN IF NOT EXISTS ho_verified_at TIMESTAMPTZ;
 ALTER TABLE employee ADD COLUMN IF NOT EXISTS uan TEXT CHECK (uan ~ '^[0-9]{12}$');
+CREATE UNIQUE INDEX IF NOT EXISTS employee_unique_uan ON employee(uan) WHERE uan IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS employee_registration_pending_uan
+  ON employee_registration_requests(uan) WHERE status='pending' AND uan IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS employee_registration_pending_code
   ON employee_registration_requests(lower(trim(emp_code))) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS employee_registration_pending_aadhar

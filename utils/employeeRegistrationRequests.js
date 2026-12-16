@@ -10,12 +10,15 @@ const details=`SELECT r.*,c.city_id,c.city_name,z.zone_id,z.zone_name,w.ward_nam
  JOIN cities c ON c.city_id=z.city_id JOIN designation ds ON ds.designation_id=r.designation_id
  JOIN department d ON d.department_id=ds.department_id JOIN self_attendance_employees p ON p.id=r.submitted_by
  LEFT JOIN users u ON u.user_id=r.reviewed_by`;
-function validate(body){
+function validate(body,allowLegacy=false){
  const row={};for(const key of ['name','emp_code','aadhar_no','phone'])row[key]=typeof body[key]==='string'?body[key].trim():'';
  if(![true,false,'true','false',undefined].includes(body.no_uan))fail('Invalid UAN option.');
  row.no_uan=body.no_uan===true||body.no_uan==='true';
  const uan=typeof body.uan==='string'?body.uan.trim():'';
- if(row.no_uan ? uan : !/^\d{12}$/.test(uan))fail('Enter a 12-digit UAN or select No UAN and leave it blank.');
+ // Only the original endpoint accepts pre-UAN clients that omit both fields.
+ const legacy=allowLegacy && body.uan===undefined && body.no_uan===undefined;
+ if(body.uan!=null&&typeof body.uan!=='string')fail('Invalid UAN.');
+ if(!legacy && (row.no_uan ? !!uan : !/^\d{12}$/.test(uan)))fail('Enter a 12-digit UAN or select No UAN and leave it blank.');
  row.uan=uan||null;
  if(!row.name||row.name.length>100)fail('Name is required (maximum 100 characters).');
  if(!row.emp_code||row.emp_code.length>50)fail('Employee code is required (maximum 50 characters).');
@@ -43,6 +46,12 @@ async function validateMasters(db,row){
  if(!(await db.query('SELECT 1 FROM designation WHERE designation_id=$1 AND department_id=$2',[row.designation_id,row.department_id])).rows.length)fail('Designation must belong to the selected Department.');
 }
 async function assertNoDuplicate(db,row,exclude=null){
+ if(row.uan){
+  const duplicate=await db.query(`SELECT 1 FROM employee WHERE uan=$1
+   UNION ALL SELECT 1 FROM employee_registration_requests WHERE status='pending'
+   AND uan=$1 AND ($2::uuid IS NULL OR id<>$2) LIMIT 1`,[row.uan,exclude]);
+  if(duplicate.rows.length)fail('UAN already belongs to an employee or pending request.',409);
+ }
  const found=await db.query(`SELECT 1 FROM employee WHERE lower(trim(emp_code))=lower($1)
    OR trim(aadhar_no)=$2 OR ($3::text IS NOT NULL AND right(regexp_replace(phone,'[^0-9]','','g'),10)=$3)
  UNION ALL SELECT 1 FROM self_attendance_employees WHERE lower(trim(emp_code))=lower($1)
@@ -61,6 +70,7 @@ async function submit(db,actor,row,document){
   if(['uan','no_uan','name','emp_code','aadhar_no','phone','no_personal_phone','ward_id','designation_id'].some(k=>previous[k]!==row[k]))fail('This request reference was used for different details. Reopen the form.',409);
   return {...previous,replayed:true};
  }
+ await requireReviewer(db,actor,row,true);
  await validateMasters(db,row);await assertNoDuplicate(db,row);
  return(await db.query(`INSERT INTO employee_registration_requests
   (submitted_by,request_key,name,emp_code,aadhar_no,phone,no_personal_phone,ward_id,designation_id,aadhar_key,aadhar_mime,aadhar_filename,uan,no_uan)
@@ -86,15 +96,22 @@ async function review(db,id,actor,scope,decision,note){
   review_note=$5,reviewed_at=clock_timestamp() WHERE id=$1 RETURNING *`,[id,decision==='approve'?'approved':'rejected',employeeId,actor,note.trim()])).rows[0];
 }
 // Use the authenticated coordinator's current designation and site assignments.
-const coordinatorAccess=`FROM self_attendance_designation_assignments a
+const coordinatorTables=`FROM self_attendance_designation_assignments a
  JOIN designation d ON d.designation_id=a.designation_id
  JOIN self_attendance_employees p ON p.id=a.self_attendance_id
  JOIN self_attendance_site_access site ON site.self_attendance_id=p.id
- WHERE p.id=$1 AND p.is_active AND d.designation_name='HO Coordinator'`;
+ WHERE p.is_active AND d.designation_name='HO Coordinator'`;
+const coordinatorAccess=coordinatorTables+' AND p.id=$1';
+async function requireReviewer(db,actor,row,lock=false){
+ if(!row.no_uan)return;
+ const eligible=await db.query(`SELECT 1 ${coordinatorTables}
+  AND p.id<>$1 AND site.kothi_id=$2 LIMIT 1 ${lock?'FOR SHARE OF p,a,d,site':''}`,[actor,row.ward_id]);
+ if(!eligible.rows.length)fail('No other active HO Coordinator is assigned to this site. Ask admin to assign one or enter a valid UAN.',409);
+}
 async function canVerify(db,actor){
  return (await db.query(`SELECT 1 ${coordinatorAccess} LIMIT 1`,[actor])).rows.length>0;
 }
-const awaitingVerification=`r.no_uan AND r.ho_verified_at IS NULL AND r.status='pending'
+const awaitingVerification=`r.no_uan AND r.correction_reason IS NULL AND r.ho_verified_at IS NULL AND r.status='pending'
  AND r.submitted_by<>$1 AND EXISTS (SELECT 1 ${coordinatorAccess} AND site.kothi_id=r.ward_id)`;
 async function verificationQueue(db,actor){
  if(!await canVerify(db,actor))fail('HO Coordinator access required.',403);
@@ -112,5 +129,30 @@ async function verify(db,actor,id){
  if(!result.rows.length)fail('Request unavailable or already verified. Refresh the list.',409);
  return result.rows[0];
 }
+async function returnForCorrection(db,actor,id,reason){
+ if(!uuid(id)||typeof reason!=='string'||!reason.trim()||reason.trim().length>500)
+  fail('Provide a correction reason of up to 500 characters.');
+ const result=await db.query(`UPDATE employee_registration_requests r
+   SET ho_returned_by=$1,ho_returned_at=clock_timestamp(),correction_reason=$3
+   WHERE r.id=$2 AND ${awaitingVerification} RETURNING r.id`,[actor,id,reason.trim()]);
+ if(!result.rows.length)fail('Request unavailable or already reviewed.',409);
+ return result.rows[0];
+}
+async function correct(db,actor,id,body){
+ if(!uuid(id))fail('Invalid request.');
+ const row=(await db.query(`SELECT * FROM employee_registration_requests WHERE id=$1
+   AND submitted_by=$2 AND status='pending' AND no_uan AND ho_verified_at IS NULL
+   AND correction_reason IS NOT NULL FOR UPDATE`,[id,actor])).rows[0];
+ if(!row)fail('Request unavailable or already corrected.',409);
+ await assertSubmit(db,actor,row.ward_id);
+ const noUan=body.no_uan===true;
+ const uan=body.uan;
+ if(typeof uan!=='string'||(noUan?uan!=='':!/^\d{12}$/.test(uan)))fail('Enter a 12-digit UAN or confirm No UAN.');
+ const updated={...row,uan:uan||null,no_uan:noUan};
+ await requireReviewer(db,actor,updated,true);
+ await assertNoDuplicate(db,updated,id);
+ return (await db.query(`UPDATE employee_registration_requests SET uan=$2,no_uan=$3,
+  correction_reason=NULL WHERE id=$1 RETURNING id`,[id,updated.uan,noUan])).rows[0];
+}
 function safeRow({aadhar_key,...row}){return row;}
-module.exports={canVerify,verificationQueue,verify,fail,positive,uuid,geography,details,validate,canSubmit,assertSubmit,validateMasters,assertNoDuplicate,lockIdentity,submit,review,assertReviewScope,safeRow};
+module.exports={requireReviewer,returnForCorrection,correct,canVerify,verificationQueue,verify,fail,positive,uuid,geography,details,validate,canSubmit,assertSubmit,validateMasters,assertNoDuplicate,lockIdentity,submit,review,assertReviewScope,safeRow};
