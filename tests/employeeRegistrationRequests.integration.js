@@ -185,6 +185,14 @@ test('last reviewer removal rolls back, inactive reviewer allows correction and 
  });
  await assert.rejects(remove(),e=>e.status===409);
  assert.equal((await service.verificationQueue(client,id(2))).length,1);
+ await service.returnForCorrection(client,id(2),request.id,'Check records');
+ await assert.rejects(remove(),e=>e.status===409);
+ await db.query('UPDATE self_attendance_employees SET is_active=false WHERE id=$1',[id(2)]);
+ const returned=(await service.myRequests(client,id(1)))[0];
+ assert.equal(returned.missing_reviewer,true);
+ assert.match(returned.correction_reason,/Check records/);
+ await db.query('UPDATE self_attendance_employees SET is_active=true WHERE id=$1',[id(2)]);
+ await transaction(c=>service.correct(c,id(1),request.id,{uan:'',no_uan:true}));
  await db.query('UPDATE self_attendance_employees SET is_active=false WHERE id=$1',[id(2)]);
  assert.equal((await service.myRequests(client,id(1)))[0].missing_reviewer,true);
  await assert.rejects(transaction(c=>service.correct(c,id(1),request.id,{uan:'',no_uan:true})),e=>e.status===409);
@@ -197,4 +205,13 @@ test('last reviewer removal rolls back, inactive reviewer allows correction and 
  await db.query('UPDATE self_attendance_employees SET is_active=false WHERE id=$1',[id(3)]);
  await transaction(c=>service.correct(c,id(1),request.id,{uan:'001122334455'}));
  assert.equal((await service.myRequests(client,id(1)))[0].uan,'001122334455');
+}));
+test('an older correction remains accessible beyond 500 recent requests',()=>fixture(async({db,client,submit})=>{
+ const pending=await submit(1,id(1),{uan:null,no_uan:true});
+ await service.returnForCorrection(client,id(2),pending.id,'Confirm details');
+ await db.query(`INSERT INTO employee_registration_requests
+ (submitted_by,request_key,name,emp_code,aadhar_no,no_personal_phone,ward_id,designation_id,aadhar_key,aadhar_mime,aadhar_filename)
+ SELECT $1,gen_random_uuid(),'Worker','W'||n,(100000000000+n)::text,true,10,2,'key','application/pdf','file'
+ FROM generate_series(1,500) n`,[id(1)]);
+ assert.ok((await service.myRequests(client,id(1))).some(r=>r.id===pending.id));
 }));

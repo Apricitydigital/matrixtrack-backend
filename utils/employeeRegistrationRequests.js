@@ -103,7 +103,7 @@ const coordinatorTables=`FROM self_attendance_designation_assignments a
  WHERE p.is_active AND d.designation_name='HO Coordinator'`;
 const coordinatorAccess=coordinatorTables+' AND p.id=$1';
 const uncovered=`r.no_uan AND r.status='pending' AND r.ho_verified_at IS NULL
- AND r.correction_reason IS NULL AND NOT EXISTS (SELECT 1 ${coordinatorTables}
+ AND NOT EXISTS (SELECT 1 ${coordinatorTables}
  AND site.kothi_id=r.ward_id AND p.id<>r.submitted_by)`;
 // Serialize assignment edits so simultaneous removals cannot each count the other reviewer.
 async function reviewerSites(db,actor){
@@ -117,11 +117,18 @@ async function checkCoverage(db,actor,sites){
  if(rows.length)fail('Assign another active HO Coordinator before removing coverage for pending UAN requests.',409);
 }
 async function myRequests(db,actor){
- const {rows}=await db.query(`SELECT r.*, (${uncovered}) AS missing_reviewer
-   FROM (${details} WHERE r.submitted_by=$1 ORDER BY r.created_at DESC LIMIT 500) r
+ // Keep the recent history limit without losing older unresolved UAN cases.
+ const {rows}=await db.query(`WITH recent AS (
+   SELECT id FROM employee_registration_requests WHERE submitted_by=$1
+   ORDER BY created_at DESC,id DESC LIMIT 500
+ ) SELECT r.*, (${uncovered}) AS missing_reviewer
+   FROM (${details} WHERE r.submitted_by=$1 AND (r.id IN (SELECT id FROM recent)
+     OR (r.status='pending' AND r.no_uan AND r.ho_verified_at IS NULL))) r
    ORDER BY r.created_at DESC`,[actor]);
  return rows.map(row=>row.missing_reviewer?{...row,correction_reason:
-   'No eligible HO Coordinator is assigned. Enter a UAN or ask admin to assign a replacement. Verification resumes automatically.'}:row);
+   row.correction_reason
+    ? row.correction_reason+' — Enter a UAN or ask admin to assign a replacement HO before resending.'
+    : 'No eligible HO Coordinator is assigned. Enter a UAN or ask admin to assign a replacement. Verification resumes automatically.'}:row);
 }
 async function requireReviewer(db,actor,row,lock=false){
  if(!row.no_uan)return;
