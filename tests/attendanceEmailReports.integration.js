@@ -33,15 +33,17 @@ async function fixture(){
  INSERT INTO employee(emp_id,name,emp_code,ward_id) VALUES(1,'Regular late','R1',1),(2,'Mirrored identity','E1',1),(3,'Inactive regular','R3',1),(4,'Future punch','R4',1); UPDATE employee SET is_active=FALSE WHERE emp_id=3;
  INSERT INTO attendance(emp_id,date,ward_id,punch_in_time,punch_out_time) VALUES(1,'2026-12-13',1,'2026-12-13 10:01','2026-12-13 18:00'),(2,'2026-12-13',1,'2026-12-13 10:05',NULL),(3,'2026-12-13',1,'2026-12-13 11:00',NULL),(4,'2026-12-13',1,'2026-12-13 21:00',NULL);`);
  for(let n=1;n<=8;n++)await db.query('INSERT INTO self_attendance_employees(id,full_name,emp_code,kothi_id,is_active) VALUES($1,$2,$3,$4,$5)',[id(n),n===1?'<img src=x onerror=alert(1)>':`Person ${n}`,'E'+n,[4,5].includes(n)?2:n===8?3:1,n!==7]);
- await db.exec(`INSERT INTO self_attendance_records(self_attendance_id,date,kothi_id,punch_in,punch_out,auto_punched_out,punch_approval_status,out_address) VALUES
- ('${id(1)}','2026-12-13',1,'2026-12-13 10:00+05:30','2026-12-13 18:00+05:30',FALSE,'accepted',NULL),
- ('${id(2)}','2026-12-13',1,'2026-12-13 10:00:01+05:30',NULL,FALSE,'accepted',NULL),
- ('${id(3)}','2026-12-13',1,'2026-12-13 09:00+05:30','2026-12-13 18:00+05:30',TRUE,'accepted','Auto Punch-Out (System)'),
- ('${id(4)}','2026-12-13',2,'2026-12-13 09:00+05:30',NULL,FALSE,'accepted',NULL),
- ('${id(5)}','2026-12-13',2,'2026-12-13 11:00+05:30',NULL,FALSE,'accepted',NULL),
- ('${id(6)}','2026-12-13',1,'2026-12-13 11:00+05:30',NULL,FALSE,'pending_hod',NULL),
- ('${id(7)}','2026-12-13',1,'2026-12-13 11:00+05:30',NULL,FALSE,'accepted',NULL),
- ('${id(8)}','2026-12-13',3,'2026-12-13 11:00+05:30',NULL,FALSE,'accepted',NULL);`);
+ await db.query('INSERT INTO self_attendance_employees(id,full_name,emp_code,kothi_id,is_active) VALUES($1,$2,$3,$4,$5)',[id(10),'Person 10','E10',1,true]);
+ await db.exec(`INSERT INTO self_attendance_records(self_attendance_id,date,kothi_id,punch_in,punch_out,auto_punched_out,punch_approval_status,out_address,attempted_punch_in) VALUES
+ ('${id(1)}','2026-12-13',1,'2026-12-13 10:00+05:30','2026-12-13 18:00+05:30',FALSE,'accepted',NULL,NULL),
+ ('${id(2)}','2026-12-13',1,'2026-12-13 10:00:01+05:30',NULL,FALSE,'accepted',NULL,NULL),
+ ('${id(3)}','2026-12-13',1,'2026-12-13 09:00+05:30','2026-12-13 18:00+05:30',TRUE,'accepted','Auto Punch-Out (System)',NULL),
+ ('${id(4)}','2026-12-13',2,'2026-12-13 09:00+05:30',NULL,FALSE,'accepted',NULL,NULL),
+ ('${id(5)}','2026-12-13',2,'2026-12-13 11:00+05:30',NULL,FALSE,'accepted',NULL,NULL),
+ ('${id(6)}','2026-12-13',1,NULL,NULL,FALSE,'pending_hod',NULL,'2026-12-13 11:00+05:30'),
+ ('${id(7)}','2026-12-13',1,'2026-12-13 11:00+05:30',NULL,FALSE,'accepted',NULL,NULL),
+ ('${id(8)}','2026-12-13',3,'2026-12-13 11:00+05:30',NULL,FALSE,'accepted',NULL,NULL),
+ ('${id(10)}','2026-12-13',1,NULL,NULL,FALSE,'rejected',NULL,'2026-12-13 11:00+05:30');`);
  const access=require('../utils/attendanceEmailAccess');
  const module=load('utils/attendanceEmailReports.js',{fs,path,'../config/db':pool,'./emailService':{sendEmail:async()=>{throw Error('Unexpected real mail');}},'./siteAttendanceReminders':{locationSql},'./selfAttendanceRecordsIdentity':require('../utils/selfAttendanceRecordsIdentity'),'./attendanceBlockReporting':require('../utils/attendanceBlockReporting'),'./attendanceEmailAccess':access,'../middleware/cityScope':{buildCityScopeForUser:async user=>({all:false,ids:user.permissions?.assigned_cities||[1]})}});
  const flow=module.createService({db:pool,configured:()=>mailConfigured,ownerScope:async()=>ownerCities,mail:async(...args)=>{mails.push(args);return result;}});
@@ -52,13 +54,14 @@ test('mixed site coverage, strict 10:00 cutoff, timezone, inactive/mirrored/reje
  const f=await fixture();try{
   const before=await f.db.query('SELECT * FROM self_attendance_records ORDER BY id');
   const r=await f.flow.save(null,config(),1,[1]);const s=await f.flow.preview(r,now,[1]);
-  assert.equal(s.covered,7);assert.equal(s.present,5);assert.equal(s.late,2);assert.equal(s.pending,2);assert.equal(s.auto_closed,1);
-  assert.deepEqual(Array.from(s.employees,p=>p.employee_key).sort(),['regular:1',`self:${id(2)}`,`self:${id(3)}`,`self:${id(4)}`].sort());
+  assert.equal(s.covered,8);assert.equal(s.present,6);assert.equal(s.late,3);assert.equal(s.pending,3);assert.equal(s.auto_closed,1);
+  assert.deepEqual(Array.from(s.employees,p=>p.employee_key).sort(),['regular:1',`self:${id(2)}`,`self:${id(3)}`,`self:${id(4)}`,`self:${id(6)}`].sort());
   assert.equal(s.employees.find(p=>p.employee_key==='regular:1').punch_in_time,'10:01:00');
+  assert.equal(s.employees.find(p=>p.employee_key===`self:${id(6)}`).punch_in_time,'11:00:00');
   assert.equal((await f.flow.employees(1,[1])).filter(p=>p.employee_key==='regular:2').length,0);
   assert.deepEqual(await f.db.query('SELECT * FROM self_attendance_records ORDER BY id'),before);
   await f.db.query("UPDATE self_attendance_records SET punch_in='2026-12-13 10:00:00.001+05:30' WHERE self_attendance_id=$1",[id(1)]);
-  assert.equal((await f.flow.preview(r,now,[1])).late,3,'Fractional seconds after cutoff are late');
+  assert.equal((await f.flow.preview(r,now,[1])).late,4,'Fractional seconds after cutoff are late');
  }finally{await f.db.close();}
 });
 test('late-only emails say nobody is late at zero and list only late employees otherwise',async()=>{
@@ -81,6 +84,11 @@ test('late-only emails say nobody is late at zero and list only late employees o
   for(const body of [late.text,late.html]){
    assert.match(body,/Person 2.*Late arrival/);
    assert.doesNotMatch(body,/Person [456]|img src=x|Nobody is late/);
+  }
+  const withConsideration = f.module.render(await f.flow.preview(r,now,[1]));
+  for(const body of [withConsideration.text,withConsideration.html]){
+   assert.match(body,/Person 2.*Late arrival/);
+   assert.match(body,/Person 6.*Late arrival/);
   }
  }finally{await f.db.close();}
 });
@@ -111,7 +119,7 @@ test('whole-site membership is dynamic; selected membership is fixed, transferre
  const f=await fixture();try{
   let r=await f.flow.save(null,config(),1,[1]);
   await f.db.query('INSERT INTO self_attendance_employees(id,full_name,emp_code,kothi_id) VALUES($1,$2,$3,1)',[id(9),'New person','E9']);
-  assert.equal((await f.flow.preview(r,now,[1])).covered,8);
+  assert.equal((await f.flow.preview(r,now,[1])).covered,9);
   await f.db.query('UPDATE self_attendance_employees SET kothi_id=2 WHERE id=$1',[id(2)]);
   assert.ok((await f.flow.preview(r,now,[1])).employees.some(p=>p.employee_key===`self:${id(2)}`));
   await f.db.query("INSERT INTO self_attendance_records(self_attendance_id,date,kothi_id,punch_in) VALUES($1,'2026-12-13',2,'2026-12-13 11:00+05:30')",[id(2)]);
@@ -136,7 +144,7 @@ test('daily send is per-recipient, frozen, duplicate-safe, reports zeros and HTM
   assert.equal(first.accepted,2);assert.equal(f.mails.length,2);assert.equal(f.mails[0][0],'manager@example.test');assert.match(f.mails[0][1],/^MatrixTrack Update/);
   r=await f.flow.save(r.id,{...r,recipients:['new@example.test'],late_cutoff:'09:00'},1,[1]);
   await f.flow.dispatch(r.id,{manual:true,cities:[1],now});assert.equal(f.mails.length,2,'Edits cannot create a second daily batch');
-  const history=await f.flow.history(r.id,[1]);assert.equal(history.length,2);assert.equal(history[0].snapshot.cutoff,'10:00');assert.equal(history[0].snapshot.late,2);
+  const history=await f.flow.history(r.id,[1]);assert.equal(history.length,2);assert.equal(history[0].snapshot.cutoff,'10:00');assert.equal(history[0].snapshot.late,3);
   await f.flow.dispatch(r.id,{manual:true,cities:[1],now:'2026-12-14T14:30:00Z'});assert.equal(f.mails.length,3);assert.match(f.mails[2][2],/No matching attendance exceptions/);
   const rendered=f.module.render({name:'<script>x</script>',date:'2026-12-13',as_of:now,cutoff:'10:00',covered:1,present:1,late:1,pending:0,auto_closed:0,include_late:true,include_punchout:true,employees:[{name:'<img src=x>',site_name:'A & B',employee_key:'x',late:true,punch_in_time:'10:01:00'}]});
   assert.ok(!rendered.html.includes('<script>'));assert.ok(!rendered.html.includes('<img'));assert.match(rendered.html,/&lt;img/);assert.match(rendered.html,/A &amp; B/);
@@ -169,7 +177,7 @@ test('hidden prior-month blocked punches are excluded and old snapshots cannot c
  const f=await fixture();try{
   let r=await f.flow.save(null,config(),1,[1]);
   await f.db.query('INSERT INTO self_attendance_records_blocks VALUES($1,TRUE,$2)',[id(2),'2026-11-01T00:00:00Z']);
-  assert.equal((await f.flow.preview(r,now,[1])).late,1);
+  assert.equal((await f.flow.preview(r,now,[1])).late,2);
   await f.flow.dispatch(r.id,{manual:true,cities:[1],now});
   r=await f.flow.save(r.id,{...r,sites:[{site_id:3,mode:'all',employees:[]}]},1,null);
   assert.equal((await f.flow.history(r.id,[2])).length,0);

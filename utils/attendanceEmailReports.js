@@ -121,10 +121,13 @@ function createService({ db = pool, mail = sendEmail, configured = () => Boolean
     const current = clock(now);
     const rows = (await peopleQuery(client,`WITH people AS (${PEOPLE}), punches AS (
       SELECT 'self:'||a.self_attendance_id::text employee_key,COALESCE(a.kothi_id,p.kothi_id) site_id,
-        a.punch_in,a.punch_out,COALESCE(a.auto_punched_out,FALSE) OR LOWER(COALESCE(a.out_address,'')) LIKE '%auto punch%' auto_out
+        COALESCE(a.punch_in,(to_jsonb(a)->>'attempted_punch_in')::timestamptz) punch_in,a.punch_out,
+        COALESCE(a.auto_punched_out,FALSE) OR LOWER(COALESCE(a.out_address,'')) LIKE '%auto punch%' auto_out
       FROM self_attendance_records a JOIN self_attendance_employees p ON p.id=a.self_attendance_id
-      WHERE a.date=$1::date AND a.punch_in IS NOT NULL AND a.punch_in <= $2::timestamptz
-        AND COALESCE(to_jsonb(a)->>'punch_approval_status','accepted') IN ('accepted','approved')
+      WHERE a.date=$1::date
+        AND COALESCE(a.punch_in,(to_jsonb(a)->>'attempted_punch_in')::timestamptz) IS NOT NULL
+        AND COALESCE(a.punch_in,(to_jsonb(a)->>'attempted_punch_in')::timestamptz) <= $2::timestamptz
+        AND COALESCE(to_jsonb(a)->>'punch_approval_status','accepted') IN ('accepted','approved','pending_pm','pending_ho','pending_hod')
         AND ${attendanceReportVisibleSql('p.id','$1')}
       UNION ALL SELECT 'regular:'||a.emp_id::text,COALESCE(a.ward_id,e.ward_id),
         a.punch_in_time AT TIME ZONE 'Asia/Kolkata',a.punch_out_time AT TIME ZONE 'Asia/Kolkata',
