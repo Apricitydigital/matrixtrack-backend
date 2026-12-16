@@ -20,8 +20,20 @@ async function transaction(fn){
 }
 app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 app.use(require('../middleware/selfAttendanceAuth'));
-app.get('/capabilities',wrap(async(req,res)=>res.json({success:true,can_submit:await service.canSubmit(pool,req.self_attendance.self_attendance_id)})));
-// Gate every endpoint before reading documents or request details.
+app.get('/capabilities',wrap(async(req,res)=>res.json({success:true,can_verify:await service.canVerify(pool,req.self_attendance.self_attendance_id),can_submit:await service.canSubmit(pool,req.self_attendance.self_attendance_id)})));
+app.get('/ho',wrap(async(req,res)=>{
+  const data=await service.verificationQueue(pool,req.self_attendance.self_attendance_id);
+  res.json({success:true,data});
+}));
+app.post('/ho/:id/verify',wrap(async(req,res)=>{
+  const data=await service.verify(pool,req.self_attendance.self_attendance_id,req.params.id);
+  res.json({success:true,data});
+}));
+app.post('/ho/:id/return',wrap(async(req,res)=>{
+  const data=await service.returnForCorrection(pool,req.self_attendance.self_attendance_id,req.params.id,req.body?.reason);
+  res.json({success:true,data});
+}));
+// Gate every Project Head endpoint before reading documents or request details.
 app.use(async(req,res,next)=>{try{await service.assertSubmit(pool,req.self_attendance.self_attendance_id);next();}catch(e){res.status(e.status||503).json({success:false,message:e.status?e.message:'Unable to validate Project Head access.'});}});
 app.get('/options',wrap(async(req,res)=>{
   const sites=(await pool.query(`SELECT w.ward_id,w.ward_name,z.zone_id,z.zone_name,c.city_id,c.city_name ${service.geography}
@@ -29,14 +41,18 @@ app.get('/options',wrap(async(req,res)=>{
     ORDER BY c.city_name,z.zone_name,w.ward_name`,[req.self_attendance.self_attendance_id])).rows;
   const designations=(await pool.query(`SELECT d.department_id,d.department_name,ds.designation_id,ds.designation_name
     FROM designation ds JOIN department d ON d.department_id=ds.department_id ORDER BY d.department_name,ds.designation_name`)).rows;
-  res.json({success:true,sites,designations});
+  res.json({success:true,sites,designations,uan_version:2});
 }));
 app.get('/',wrap(async(req,res)=>{
-  const rows=(await pool.query(`${service.details} WHERE r.submitted_by=$1 ORDER BY r.created_at DESC LIMIT 500`,[req.self_attendance.self_attendance_id])).rows;
+  const rows=await service.myRequests(pool,req.self_attendance.self_attendance_id);
   res.json({success:true,data:rows.map(service.safeRow)});
 }));
-app.post('/',upload,wrap(async(req,res)=>{
-  const row=service.validate(req.body),actor=req.self_attendance.self_attendance_id;
+app.post('/:id/correct',wrap(async(req,res)=>{
+  const data=await transaction(db=>service.correct(db,req.self_attendance.self_attendance_id,req.params.id,req.body||{}));
+  res.json({success:true,data});
+}));
+app.post(['/','/v2'],upload,wrap(async(req,res)=>{
+  const row=service.validate(req.body,req.path==='/'),actor=req.self_attendance.self_attendance_id;
   if(!req.file?.buffer?.length)service.fail('Upload the Aadhar Card photo or document.');
   const bytes=req.file.buffer;
   const mime=bytes.subarray(0,5).toString()==='%PDF-'?'application/pdf':bytes.subarray(0,3).equals(Buffer.from([255,216,255]))?'image/jpeg':bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png':bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP'?'image/webp':null;
@@ -45,6 +61,7 @@ app.post('/',upload,wrap(async(req,res)=>{
   // A retry after a lost success response returns the original request without another upload.
   const old=(await pool.query('SELECT * FROM employee_registration_requests WHERE submitted_by=$1 AND request_key=$2',[actor,row.request_key])).rows[0];
   if(old){const result=await transaction(db=>service.submit(db,actor,row,null));return res.json({success:true,data:service.safeRow(result)});}
+  await service.requireReviewer(pool,actor,row);
   if(!bucket())throw new Error('Registration document bucket unavailable');
   const ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime];
   const key=`aadhar/registration-requests/${crypto.randomUUID()}.${ext}`;
@@ -74,11 +91,12 @@ admin.use(async(req,res,next)=>{
   }catch(e){res.status(503).json({success:false,message:'Unable to validate account.'});}
 });
 admin.use(authorize('employee-registration-requests','view'),attachCityScope,attachZoneScope,attachKothiScope);
+const readyForAdmin='(NOT r.no_uan OR r.ho_verified_at IS NOT NULL)';
 admin.get('/',wrap(async(req,res)=>{
   const access=scope(req,'view'),status=req.query.status||'pending';
   if(!['pending','approved','rejected','all'].includes(status))service.fail('Choose a valid request status.');
   const page=Number(req.query.page||1);if(!service.positive(page)||page>100000)service.fail('Choose a valid page.');
-  const filter=`WHERE ($1::int[] IS NULL OR c.city_id=ANY($1)) AND ($2::int[] IS NULL OR z.zone_id=ANY($2))
+  const filter=`WHERE ${readyForAdmin} AND ($1::int[] IS NULL OR c.city_id=ANY($1)) AND ($2::int[] IS NULL OR z.zone_id=ANY($2))
     AND ($3::int[] IS NULL OR r.ward_id=ANY($3)) AND ($4='all' OR r.status=$4)`;
   const params=[access.cities,access.zones,access.sites,status];
   const count=(await pool.query(`SELECT count(*) AS total FROM (${service.details} ${filter}) scoped`,params)).rows[0].total;
@@ -87,7 +105,7 @@ admin.get('/',wrap(async(req,res)=>{
 }));
 admin.get('/:id/document',wrap(async(req,res)=>{
   if(!service.uuid(req.params.id))service.fail('Invalid request.');
-  const row=(await pool.query(`${service.details} WHERE r.id=$1`,[req.params.id])).rows[0];
+  const row=(await pool.query(`${service.details} WHERE r.id=$1 AND ${readyForAdmin}`,[req.params.id])).rows[0];
   if(!row)service.fail('Request not found.',404);service.assertReviewScope(scope(req,'view'),row);
   const url=await getSignedUrl(s3,new GetObjectCommand({Bucket:bucket(),Key:row.aadhar_key,ResponseContentType:row.aadhar_mime,ResponseContentDisposition:'inline'}),{expiresIn:300});
   res.json({success:true,url,mime:row.aadhar_mime});

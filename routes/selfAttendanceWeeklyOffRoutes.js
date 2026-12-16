@@ -52,10 +52,13 @@ admin.put('/assignments/:id', authorize('self-attendance-weekly-off', 'write'), 
       LEFT JOIN sectors s ON s.sector_id=w.sector_id JOIN zones z ON z.zone_id=COALESCE(w.zone_id,s.zone_id)
       WHERE a.self_attendance_id=$1 AND $2::int[] IS NOT NULL AND NOT(z.city_id=ANY($2)) LIMIT 1`, [req.params.id,scope(req)]);
     if (outside.rows.length) fail('This self_attendance has assignments outside your city access; a full-scope admin must edit them.',403);
+    const registration=require('../utils/employeeRegistrationRequests');
+    const previousSites=await registration.reviewerSites(client,req.params.id);
     await client.query('DELETE FROM self_attendance_designation_assignments WHERE self_attendance_id=$1',[req.params.id]);
     await client.query('DELETE FROM self_attendance_site_access WHERE self_attendance_id=$1',[req.params.id]);
     await client.query(`INSERT INTO self_attendance_designation_assignments(self_attendance_id,designation_id,assigned_by) SELECT $1, id, $3 FROM UNNEST($2::int[]) id ON CONFLICT DO NOTHING`,[req.params.id,designation_ids,userId(req)]);
     await client.query(`INSERT INTO self_attendance_site_access(self_attendance_id,kothi_id,assigned_by) SELECT $1, id, $3 FROM UNNEST($2::int[]) id ON CONFLICT DO NOTHING`,[req.params.id,site_ids,userId(req)]);
+    await registration.checkCoverage(client,req.params.id,previousSites);
     await client.query('COMMIT');
     res.json({success:true,message:'Designations and sites assigned.'});
   } catch(e) { await client.query('ROLLBACK'); throw e; } finally {client.release();}
