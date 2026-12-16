@@ -12,6 +12,11 @@ const details=`SELECT r.*,c.city_id,c.city_name,z.zone_id,z.zone_name,w.ward_nam
  LEFT JOIN users u ON u.user_id=r.reviewed_by`;
 function validate(body){
  const row={};for(const key of ['name','emp_code','aadhar_no','phone'])row[key]=typeof body[key]==='string'?body[key].trim():'';
+ if(![true,false,'true','false',undefined].includes(body.no_uan))fail('Invalid UAN option.');
+ row.no_uan=body.no_uan===true||body.no_uan==='true';
+ const uan=typeof body.uan==='string'?body.uan.trim():'';
+ if(row.no_uan ? uan : !/^\d{12}$/.test(uan))fail('Enter a 12-digit UAN or select No UAN and leave it blank.');
+ row.uan=uan||null;
  if(!row.name||row.name.length>100)fail('Name is required (maximum 100 characters).');
  if(!row.emp_code||row.emp_code.length>50)fail('Employee code is required (maximum 50 characters).');
  if(!/^\d{12}$/.test(row.aadhar_no))fail('Aadhar number must contain exactly 12 digits.');
@@ -53,13 +58,13 @@ async function submit(db,actor,row,document){
  await assertSubmit(db,actor,row.ward_id);
  const previous=(await db.query('SELECT * FROM employee_registration_requests WHERE submitted_by=$1 AND request_key=$2',[actor,row.request_key])).rows[0];
  if(previous){
-  if(['name','emp_code','aadhar_no','phone','no_personal_phone','ward_id','designation_id'].some(k=>previous[k]!==row[k]))fail('This request reference was used for different details. Reopen the form.',409);
+  if(['uan','no_uan','name','emp_code','aadhar_no','phone','no_personal_phone','ward_id','designation_id'].some(k=>previous[k]!==row[k]))fail('This request reference was used for different details. Reopen the form.',409);
   return {...previous,replayed:true};
  }
  await validateMasters(db,row);await assertNoDuplicate(db,row);
  return(await db.query(`INSERT INTO employee_registration_requests
-  (submitted_by,request_key,name,emp_code,aadhar_no,phone,no_personal_phone,ward_id,designation_id,aadhar_key,aadhar_mime,aadhar_filename)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,[actor,row.request_key,row.name,row.emp_code,row.aadhar_no,row.phone,row.no_personal_phone,row.ward_id,row.designation_id,document.key,document.mime,document.name])).rows[0];
+  (submitted_by,request_key,name,emp_code,aadhar_no,phone,no_personal_phone,ward_id,designation_id,aadhar_key,aadhar_mime,aadhar_filename,uan,no_uan)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,[actor,row.request_key,row.name,row.emp_code,row.aadhar_no,row.phone,row.no_personal_phone,row.ward_id,row.designation_id,document.key,document.mime,document.name,row.uan,row.no_uan])).rows[0];
 }
 const allowed=(ids,value)=>ids===null||ids.map(Number).includes(Number(value));
 function assertReviewScope(scope,row){if(!allowed(scope.cities,row.city_id)||!allowed(scope.zones,row.zone_id)||!allowed(scope.sites,row.ward_id))fail('Request is outside your allowed sites.',403);}
@@ -69,15 +74,43 @@ async function review(db,id,actor,scope,decision,note){
  if(decision==='reject'&&!note.trim())fail('Enter a rejection reason.');
  const row=(await db.query(`${details} WHERE r.id=$1 FOR UPDATE OF r`,[id])).rows[0];if(!row)fail('Registration request not found.',404);
  assertReviewScope(scope,row);if(row.status!=='pending')fail('This request has already been reviewed. Refresh the list.',409);
+ if(row.no_uan&&!row.ho_verified_at)fail('HO verification is required before admin review.',409);
  let employeeId=null;
  if(decision==='approve'){
   await assertNoDuplicate(db,row,id);
   // A new worker must complete the existing face registration before Group Punch.
-  employeeId=(await db.query(`INSERT INTO employee(name,emp_code,aadhar_no,phone,no_personal_phone,ward_id,designation_id,aadhar_url)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING emp_id`,[row.name,row.emp_code,row.aadhar_no,row.phone,row.no_personal_phone,row.ward_id,row.designation_id,row.aadhar_key])).rows[0].emp_id;
+  employeeId=(await db.query(`INSERT INTO employee(name,emp_code,aadhar_no,phone,no_personal_phone,ward_id,designation_id,aadhar_url,uan)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING emp_id`,[row.name,row.emp_code,row.aadhar_no,row.phone,row.no_personal_phone,row.ward_id,row.designation_id,row.aadhar_key,row.uan])).rows[0].emp_id;
  }
  return(await db.query(`UPDATE employee_registration_requests SET status=$2,employee_id=$3,reviewed_by=$4,
   review_note=$5,reviewed_at=clock_timestamp() WHERE id=$1 RETURNING *`,[id,decision==='approve'?'approved':'rejected',employeeId,actor,note.trim()])).rows[0];
 }
+// Use the authenticated coordinator's current designation and site assignments.
+const coordinatorAccess=`FROM self_attendance_designation_assignments a
+ JOIN designation d ON d.designation_id=a.designation_id
+ JOIN self_attendance_employees p ON p.id=a.self_attendance_id
+ JOIN self_attendance_site_access site ON site.self_attendance_id=p.id
+ WHERE p.id=$1 AND p.is_active AND d.designation_name='HO Coordinator'`;
+async function canVerify(db,actor){
+ return (await db.query(`SELECT 1 ${coordinatorAccess} LIMIT 1`,[actor])).rows.length>0;
+}
+const awaitingVerification=`r.no_uan AND r.ho_verified_at IS NULL AND r.status='pending'
+ AND r.submitted_by<>$1 AND EXISTS (SELECT 1 ${coordinatorAccess} AND site.kothi_id=r.ward_id)`;
+async function verificationQueue(db,actor){
+ if(!await canVerify(db,actor))fail('HO Coordinator access required.',403);
+ return (await db.query(`SELECT r.id,r.name,r.emp_code,w.ward_name,p.full_name AS submitted_by_name,
+   d.designation_name,r.created_at FROM employee_registration_requests r
+   JOIN wards w ON w.ward_id=r.ward_id JOIN self_attendance_employees p ON p.id=r.submitted_by
+   JOIN designation d ON d.designation_id=r.designation_id
+   WHERE ${awaitingVerification} ORDER BY r.created_at LIMIT 500`,[actor])).rows;
+}
+async function verify(db,actor,id){
+ if(!uuid(id))fail('Invalid request.');
+ const result=await db.query(`UPDATE employee_registration_requests r
+   SET ho_verified_by=$1,ho_verified_at=clock_timestamp()
+   WHERE r.id=$2 AND ${awaitingVerification} RETURNING r.id`,[actor,id]);
+ if(!result.rows.length)fail('Request unavailable or already verified. Refresh the list.',409);
+ return result.rows[0];
+}
 function safeRow({aadhar_key,...row}){return row;}
-module.exports={fail,positive,uuid,geography,details,validate,canSubmit,assertSubmit,validateMasters,assertNoDuplicate,lockIdentity,submit,review,assertReviewScope,safeRow};
+module.exports={canVerify,verificationQueue,verify,fail,positive,uuid,geography,details,validate,canSubmit,assertSubmit,validateMasters,assertNoDuplicate,lockIdentity,submit,review,assertReviewScope,safeRow};

@@ -21,7 +21,7 @@ async function fixture(run){const db=new PGlite();try{
  for(let n=1;n<=3;n++){await db.query('INSERT INTO self_attendance_employees(id,full_name,emp_code) VALUES($1,$2,$3)',[id(n),'Head '+n,'PH'+n]);await db.query('INSERT INTO self_attendance_designation_assignments VALUES($1,$2)',[id(n),n===2?3:1]);await db.query('INSERT INTO self_attendance_site_access VALUES($1,$2)',[id(n),n===3?20:10]);}
  const query=(sql,params)=>sql.includes('pg_advisory_')?Promise.resolve({rows:[]}):db.query(sql,params);
  const client={query};const transaction=async(fn)=>{await query('BEGIN');try{await service.lockIdentity(client);const result=await fn(client);await query('COMMIT');return result;}catch(e){await query('ROLLBACK');throw e;}};
- const row=n=>service.validate({name:'Worker '+n,emp_code:'E'+n,aadhar_no:String(123456789000+n),phone:String(9000000000+n),city_id:1,zone_id:1,ward_id:10,department_id:1,designation_id:2,request_key:id(100+n)});
+ const row=n=>service.validate({uan:String(100000000000+n),name:'Worker '+n,emp_code:'E'+n,aadhar_no:String(123456789000+n),phone:String(9000000000+n),city_id:1,zone_id:1,ward_id:10,department_id:1,designation_id:2,request_key:id(100+n)});
  const doc={key:'aadhar/registration-requests/test.pdf',mime:'application/pdf',name:'Aadhar.pdf'};
  const submit=async(n,actor=id(1),extra={})=>transaction(c=>service.submit(c,actor,{...row(n),...extra},doc));
  await run({db,client,transaction,row,submit,doc});
@@ -33,7 +33,7 @@ test('migration idempotence, pending/rejected isolation, scoped approval and fac
  await assert.rejects(transaction(c=>service.review(c,pending.id,1,{...own,sites:[20]},'approve','')),e=>e.status===403);
  assert.equal((await db.query('SELECT * FROM employee')).rows.length,0);
  const approved=await transaction(c=>service.review(c,pending.id,1,own,'approve','Verified Aadhar'));
- const employee=(await db.query('SELECT * FROM employee')).rows[0];assert.equal(approved.employee_id,employee.emp_id);assert.equal(employee.emp_code,'E1');assert.equal(employee.aadhar_no,'123456789001');assert.equal(employee.face_embedding,null);assert.equal(employee.self_attendance_enabled,false);assert.match(employee.aadhar_url,/aadhar\/registration-requests\/test.pdf$/);
+ const employee=(await db.query('SELECT * FROM employee')).rows[0];assert.equal(approved.employee_id,employee.emp_id);assert.equal(employee.uan,'100000000001');assert.equal(employee.emp_code,'E1');assert.equal(employee.aadhar_no,'123456789001');assert.equal(employee.face_embedding,null);assert.equal(employee.self_attendance_enabled,false);assert.match(employee.aadhar_url,/aadhar\/registration-requests\/test.pdf$/);
  await assert.rejects(transaction(c=>service.review(c,pending.id,1,all,'approve','')),e=>e.status===409);
  assert.equal((await db.query('SELECT * FROM employee')).rows.length,1);
  const rejected=await submit(2);await transaction(c=>service.review(c,rejected.id,1,own,'reject','Document does not match'));
@@ -61,7 +61,7 @@ test('duplicate identity, retry idempotency, competing approval and rejection re
  await assert.rejects(submit(2),e=>e.status===409);
 }));
 test('required fields, leading zero identity, no personal phone and review scope cannot widen',()=>fixture(async({row,submit,transaction,db})=>{
- const input=row(1);for(const field of ['aadhar_no','phone'])assert.throws(()=>service.validate({...input,[field]:'12'}));
+ const input=row(1);for(const field of ['aadhar_no','phone','uan'])assert.throws(()=>service.validate({...input,[field]:'12'}));
  assert.throws(()=>service.validate({...input,no_personal_phone:true}));
  const pending=await submit(1,id(1),{phone:null,no_personal_phone:true,aadhar_no:'012345678901'});
  await assert.rejects(transaction(c=>service.review(c,pending.id,1,{...own,cities:[]},'approve','')),e=>e.status===403);
@@ -104,6 +104,28 @@ test('HTTP upload, scoped queue/document access, RBAC and approval work together
   const queue=await req('/web',admin);assert.equal(queue.body.total,1);assert.equal(queue.body.data[0].aadhar_key,undefined);
   assert.equal((await req(`/web/${request.id}/review`,{'x-user':'2','Content-Type':'application/json'},{decision:'approve'})).status,403);
   assert.equal((await req(`/web/${request.id}/review`,{...json,'x-outside':'true'},{decision:'approve'})).status,403);
+  const missing=form();
+  missing.set('uan','');missing.set('no_uan','true');missing.set('request_key',id(989));
+  missing.set('emp_code','E99');missing.set('phone','9876543210');missing.set('aadhar_no','123456789099');
+  const submitted=await req('/mobile',head,missing);
+  assert.equal(submitted.status,201);
+  const pendingId=submitted.body.data.id;
+  assert.equal((await req('/web?status=all',admin)).body.total,1);
+  assert.equal((await req('/web/'+pendingId+'/document',admin)).status,404);
+  assert.equal((await req('/web/'+pendingId+'/review',json,{decision:'approve'})).status,409);
+  const ho={'x-actor':id(2),'Content-Type':'application/json'};
+  const verify='/mobile/ho/'+pendingId+'/verify';
+  assert.equal((await req('/mobile/ho',head)).status,403);
+  assert.equal((await req(verify,head,{})).status,409);
+  assert.equal((await req('/mobile/ho',ho)).body.data[0].id,pendingId);
+  await db.query('UPDATE self_attendance_site_access SET kothi_id=20 WHERE self_attendance_id=$1',[id(2)]);
+  assert.equal((await req(verify,ho,{})).status,409);
+  await db.query('UPDATE self_attendance_site_access SET kothi_id=10 WHERE self_attendance_id=$1',[id(2)]);
+  assert.equal((await req(verify,ho,{})).status,200);
+  assert.equal((await req(verify,ho,{})).status,409);
+  assert.equal((await req('/mobile/ho',ho)).body.data.length,0);
+  assert.equal((await req('/web',admin)).body.total,2);
+  assert.equal((await req('/web/'+pendingId+'/review',json,{decision:'approve'})).status,200);
   const approval=await req(`/web/${request.id}/review`,json,{decision:'approve',note:'Verified'});assert.equal(approval.status,200);assert.equal(approval.body.data.status,'approved');
   assert.equal((await req(`/web/${request.id}/review`,json,{decision:'approve'})).status,409);
   assert.equal((await db.query('SELECT face_embedding FROM employee')).rows[0].face_embedding,null);

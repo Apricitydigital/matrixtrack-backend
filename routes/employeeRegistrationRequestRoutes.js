@@ -20,8 +20,16 @@ async function transaction(fn){
 }
 app.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 app.use(require('../middleware/selfAttendanceAuth'));
-app.get('/capabilities',wrap(async(req,res)=>res.json({success:true,can_submit:await service.canSubmit(pool,req.self_attendance.self_attendance_id)})));
-// Gate every endpoint before reading documents or request details.
+app.get('/capabilities',wrap(async(req,res)=>res.json({success:true,can_verify:await service.canVerify(pool,req.self_attendance.self_attendance_id),can_submit:await service.canSubmit(pool,req.self_attendance.self_attendance_id)})));
+app.get('/ho',wrap(async(req,res)=>{
+  const data=await service.verificationQueue(pool,req.self_attendance.self_attendance_id);
+  res.json({success:true,data});
+}));
+app.post('/ho/:id/verify',wrap(async(req,res)=>{
+  const data=await service.verify(pool,req.self_attendance.self_attendance_id,req.params.id);
+  res.json({success:true,data});
+}));
+// Gate every Project Head endpoint before reading documents or request details.
 app.use(async(req,res,next)=>{try{await service.assertSubmit(pool,req.self_attendance.self_attendance_id);next();}catch(e){res.status(e.status||503).json({success:false,message:e.status?e.message:'Unable to validate Project Head access.'});}});
 app.get('/options',wrap(async(req,res)=>{
   const sites=(await pool.query(`SELECT w.ward_id,w.ward_name,z.zone_id,z.zone_name,c.city_id,c.city_name ${service.geography}
@@ -74,11 +82,12 @@ admin.use(async(req,res,next)=>{
   }catch(e){res.status(503).json({success:false,message:'Unable to validate account.'});}
 });
 admin.use(authorize('employee-registration-requests','view'),attachCityScope,attachZoneScope,attachKothiScope);
+const readyForAdmin='(NOT r.no_uan OR r.ho_verified_at IS NOT NULL)';
 admin.get('/',wrap(async(req,res)=>{
   const access=scope(req,'view'),status=req.query.status||'pending';
   if(!['pending','approved','rejected','all'].includes(status))service.fail('Choose a valid request status.');
   const page=Number(req.query.page||1);if(!service.positive(page)||page>100000)service.fail('Choose a valid page.');
-  const filter=`WHERE ($1::int[] IS NULL OR c.city_id=ANY($1)) AND ($2::int[] IS NULL OR z.zone_id=ANY($2))
+  const filter=`WHERE ${readyForAdmin} AND ($1::int[] IS NULL OR c.city_id=ANY($1)) AND ($2::int[] IS NULL OR z.zone_id=ANY($2))
     AND ($3::int[] IS NULL OR r.ward_id=ANY($3)) AND ($4='all' OR r.status=$4)`;
   const params=[access.cities,access.zones,access.sites,status];
   const count=(await pool.query(`SELECT count(*) AS total FROM (${service.details} ${filter}) scoped`,params)).rows[0].total;
@@ -87,7 +96,7 @@ admin.get('/',wrap(async(req,res)=>{
 }));
 admin.get('/:id/document',wrap(async(req,res)=>{
   if(!service.uuid(req.params.id))service.fail('Invalid request.');
-  const row=(await pool.query(`${service.details} WHERE r.id=$1`,[req.params.id])).rows[0];
+  const row=(await pool.query(`${service.details} WHERE r.id=$1 AND ${readyForAdmin}`,[req.params.id])).rows[0];
   if(!row)service.fail('Request not found.',404);service.assertReviewScope(scope(req,'view'),row);
   const url=await getSignedUrl(s3,new GetObjectCommand({Bucket:bucket(),Key:row.aadhar_key,ResponseContentType:row.aadhar_mime,ResponseContentDisposition:'inline'}),{expiresIn:300});
   res.json({success:true,url,mime:row.aadhar_mime});

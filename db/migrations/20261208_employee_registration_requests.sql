@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS employee_registration_requests (
     OR (status='rejected' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND employee_id IS NULL)
     OR (status='approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND employee_id IS NOT NULL))
 );
+-- Existing requests keep their original admin review path.
+ALTER TABLE employee_registration_requests
+  ADD COLUMN IF NOT EXISTS uan TEXT CHECK (uan ~ '^[0-9]{12}$'),
+  ADD COLUMN IF NOT EXISTS no_uan BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS ho_verified_by UUID REFERENCES self_attendance_employees(id),
+  ADD COLUMN IF NOT EXISTS ho_verified_at TIMESTAMPTZ;
+ALTER TABLE employee ADD COLUMN IF NOT EXISTS uan TEXT CHECK (uan ~ '^[0-9]{12}$');
 CREATE UNIQUE INDEX IF NOT EXISTS employee_registration_pending_code
   ON employee_registration_requests(lower(trim(emp_code))) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS employee_registration_pending_aadhar
