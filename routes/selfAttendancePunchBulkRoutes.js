@@ -5,7 +5,7 @@ const pool=require('../config/db');
 const authenticate=require('../middleware/authMiddleware');
 const {attachCityScope}=require('../middleware/cityScope');
 const {authorize,getPermissionCityFilter}=require('../middleware/permissionMiddleware');
-const {ensurePunchCutoffSchema}=require('../utils/selfAttendancePunchCutoff');
+const {ensurePunchCutoffSchema,PM_ROLES}=require('../utils/selfAttendancePunchCutoff');
 const {HEADERS,parseCutoff,plainCell}=require('../utils/selfAttendancePunchImport');
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1}});
 const fail=(message,status=400,errors)=>{throw Object.assign(new Error(message),{status,errors});};
@@ -60,8 +60,145 @@ router.get('/catalog',permission('view'),wrap(async(req,res)=>{
   // Site options follow visible employees, preventing cross-city directory leakage.
   const allPeople=await people({...req,query:{}});
   const sites=[...new Map(allPeople.filter(p=>p.site_id).map(p=>[p.site_id,{id:p.site_id,name:p.site_name,city_id:p.city_id,city_name:p.city_name}])).values()];
-  data.sort((a,b)=>a.full_name.localeCompare(b.full_name));
-  res.json({success:true,data,cities:cities.rows,sites});
+  const siteIds=[...new Set(data.map(p=>p.site_id).filter(Boolean))];
+  const approversBySite=new Map();
+  if(siteIds.length) {
+    const {rows:approverRows}=await pool.query(
+      `SELECT s.kothi_id AS site_id,e.id,e.full_name AS name,e.emp_code,d.designation_name
+       FROM self_attendance_site_access s
+       JOIN self_attendance_employees e ON e.id=s.self_attendance_id AND e.is_active=TRUE
+       JOIN self_attendance_designation_assignments a ON a.self_attendance_id=e.id
+       JOIN designation d ON d.designation_id=a.designation_id
+       WHERE s.kothi_id=ANY($1::int[]) AND d.designation_name=ANY($2::text[])
+       ORDER BY e.full_name,e.id`,
+      [siteIds,[...PM_ROLES,'HO Coordinator','Head of Department']]
+    );
+    for(const row of approverRows) {
+      if(!approversBySite.has(row.site_id)) approversBySite.set(row.site_id,{pm:[],ho:[],hod:[]});
+      const bucket=approversBySite.get(row.site_id);
+      const person={id:row.id,name:row.name,emp_code:row.emp_code};
+      const key=PM_ROLES.includes(row.designation_name) ? 'pm' : row.designation_name==='HO Coordinator' ? 'ho' : 'hod';
+      if(!bucket[key].some(item=>item.id===person.id)) bucket[key].push(person);
+    }
+  }
+  const employeeIds=data.map(p=>p.id);
+  const hoEmployeeIds=new Set();
+  if(employeeIds.length) {
+    const {rows:hoRows}=await pool.query(
+      `SELECT DISTINCT a.self_attendance_id
+       FROM self_attendance_designation_assignments a
+       JOIN designation d ON d.designation_id=a.designation_id
+       WHERE a.self_attendance_id=ANY($1::uuid[]) AND d.designation_name='HO Coordinator'`,
+      [employeeIds]
+    );
+    for(const row of hoRows) hoEmployeeIds.add(row.self_attendance_id);
+  }
+  const enriched=data.map(p=>{
+    const siteApprovers=approversBySite.get(p.site_id) || {pm:[],ho:[],hod:[]};
+    return {
+      ...p,
+      is_ho_coordinator:hoEmployeeIds.has(p.id),
+      late_approvers:{
+        pm:siteApprovers.pm.filter(a=>a.id!==p.id),
+        ho:siteApprovers.ho.filter(a=>a.id!==p.id),
+        hod:siteApprovers.hod.filter(a=>a.id!==p.id),
+      },
+    };
+  });
+  enriched.sort((a,b)=>a.full_name.localeCompare(b.full_name));
+  res.json({success:true,data:enriched,cities:cities.rows,sites,site_approvers:Object.fromEntries(approversBySite)});
+}));
+router.get('/approver-candidates',permission('view'),wrap(async(req,res)=>{
+  const q=String(req.query.search || '').trim();
+  if(q.length<2) return res.json({success:true,data:[]});
+  if(q.length>100) fail('Search must be at most 100 characters.');
+  const {rows}=await pool.query(
+    `SELECT id,full_name AS name,emp_code,mobile
+     FROM self_attendance_employees
+     WHERE is_active=TRUE AND (full_name ILIKE '%'||$1||'%' OR emp_code ILIKE '%'||$1||'%' OR mobile ILIKE '%'||$1||'%')
+     ORDER BY full_name,id LIMIT 25`,
+    [q]
+  );
+  res.json({success:true,data:rows});
+}));
+router.put('/sites/:siteId/approvers',permission('write'),wrap(async(req,res)=>{
+  const siteId=Number(req.params.siteId);
+  if(!/^\d+$/.test(String(req.params.siteId || '')) || !Number.isSafeInteger(siteId) || siteId<1) fail('Invalid site.');
+  const uuidRe=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const parseIds=list=>{
+    if(!Array.isArray(list) || !list.every(v=>typeof v==='string' && uuidRe.test(v))) fail('Invalid approver list.');
+    return [...new Set(list)];
+  };
+  const pmIds=parseIds(req.body?.pm_ids || []);
+  const hoIds=parseIds(req.body?.ho_ids || []);
+  const hodIds=parseIds(req.body?.hod_ids || []);
+  const cities=scope(req);
+  let client;
+  try {
+    client=await pool.connect();await client.query('BEGIN');
+    const siteRow=await client.query(
+      `SELECT w.ward_id,COALESCE(z.city_id,s.city_id) AS city_id
+       FROM wards w LEFT JOIN zones z ON z.zone_id=w.zone_id LEFT JOIN sectors s ON s.sector_id=w.sector_id
+       WHERE w.ward_id=$1`,
+      [siteId]
+    );
+    if(!siteRow.rows.length) fail('Site not found.',404);
+    if(cities!==null && !cities.includes(siteRow.rows[0].city_id)) fail('Site is outside your assigned access.',403);
+    const desigRows=await client.query(
+      `SELECT d.designation_id,d.designation_name
+       FROM designation d JOIN department dep ON dep.department_id=d.department_id
+       WHERE LOWER(TRIM(dep.department_name))='self attendance'
+         AND d.designation_name=ANY($1::text[])`,
+      [[...PM_ROLES,'HO Coordinator','Head of Department']]
+    );
+    const desigByName=new Map(desigRows.rows.map(r=>[r.designation_name,r.designation_id]));
+    const pmDesigId=desigByName.get('Project Head / Site Head') || desigByName.get('Project Manager');
+    const hoDesigId=desigByName.get('HO Coordinator');
+    const hodDesigId=desigByName.get('Head of Department');
+    if(!pmDesigId || !hoDesigId || !hodDesigId) fail('Self Attendance designations are not configured.',500);
+    const allKeepIds=[...new Set([...pmIds,...hoIds,...hodIds])];
+    if(allKeepIds.length) {
+      const validPeople=await client.query('SELECT id FROM self_attendance_employees WHERE id=ANY($1::uuid[]) AND is_active=TRUE',[allKeepIds]);
+      if(validPeople.rows.length!==allKeepIds.length) fail('One or more selected approvers are inactive or invalid.');
+    }
+    const existing=await client.query(
+      `SELECT DISTINCT s.self_attendance_id
+       FROM self_attendance_site_access s
+       JOIN self_attendance_designation_assignments a ON a.self_attendance_id=s.self_attendance_id
+       JOIN designation d ON d.designation_id=a.designation_id
+       WHERE s.kothi_id=$1 AND d.designation_name=ANY($2::text[])`,
+      [siteId,[...PM_ROLES,'HO Coordinator','Head of Department']]
+    );
+    const toRemove=existing.rows.map(r=>r.self_attendance_id).filter(id=>!allKeepIds.includes(id));
+    if(toRemove.length) {
+      await client.query('DELETE FROM self_attendance_site_access WHERE kothi_id=$1 AND self_attendance_id=ANY($2::uuid[])',[siteId,toRemove]);
+    }
+    if(allKeepIds.length) {
+      await client.query(
+        `INSERT INTO self_attendance_site_access(self_attendance_id,kothi_id,assigned_by)
+         SELECT x,$1,$2 FROM unnest($3::uuid[]) AS x
+         WHERE NOT EXISTS(SELECT 1 FROM self_attendance_site_access s WHERE s.self_attendance_id=x AND s.kothi_id=$1)`,
+        [siteId,userId(req),allKeepIds]
+      );
+    }
+    const rolePairs=[[pmIds,pmDesigId],[hoIds,hoDesigId],[hodIds,hodDesigId]];
+    for(const [ids,desigId] of rolePairs) {
+      if(!ids.length) continue;
+      await client.query(
+        `INSERT INTO self_attendance_designation_assignments(self_attendance_id,designation_id)
+         SELECT x,$1 FROM unnest($2::uuid[]) AS x
+         WHERE NOT EXISTS(SELECT 1 FROM self_attendance_designation_assignments a WHERE a.self_attendance_id=x AND a.designation_id=$1)`,
+        [desigId,ids]
+      );
+    }
+    await client.query('COMMIT');
+    res.json({success:true,message:'Site late request approvers updated.'});
+  } catch(e) {
+    if(client) await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    if(client) client.release();
+  }
 }));
 router.put('/employees/:employee',permission('write'),wrap(async(req,res)=>{
   const employee=req.params.employee;
