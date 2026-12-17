@@ -760,6 +760,40 @@ const getDateRangeAttendanceSummary = async (req, res) => {
     const pageParams = [dateRange.startDate, dateRange.endDate, numericLimit, offset];
     peFilters += ` AND ${attendanceReportVisibleSql('pe.id', `$${startParam}`)}`;
 
+    const normalizedPunchOutScope = String(req.query.punch_out_scope || 'all').trim().toLowerCase();
+    const autoPunchOutScopeSql = `(
+      COALESCE(pa_scope.auto_punched_out, false) = true
+      OR LOWER(COALESCE(pa_scope.out_address, '')) LIKE '%auto punch%'
+    )`;
+    let scopeFilter = '';
+    if (normalizedPunchOutScope === 'system') {
+      scopeFilter = `
+        AND EXISTS (
+          SELECT 1
+          FROM self_attendance_records pa_scope
+          WHERE pa_scope.self_attendance_id = pe.id
+            AND pa_scope.date >= $${startParam}::date
+            AND pa_scope.date <= $${endParam}::date
+            AND pa_scope.punch_in IS NOT NULL
+            AND pa_scope.punch_out IS NOT NULL
+            AND ${autoPunchOutScopeSql}
+        )
+      `;
+    } else if (normalizedPunchOutScope === 'manual') {
+      scopeFilter = `
+        AND EXISTS (
+          SELECT 1
+          FROM self_attendance_records pa_scope
+          WHERE pa_scope.self_attendance_id = pe.id
+            AND pa_scope.date >= $${startParam}::date
+            AND pa_scope.date <= $${endParam}::date
+            AND pa_scope.punch_in IS NOT NULL
+            AND pa_scope.punch_out IS NOT NULL
+            AND NOT ${autoPunchOutScopeSql}
+        )
+      `;
+    }
+
     const distinctCte = `
       ${cte ? cte + ',' : 'WITH'} distinct_pe AS (
         SELECT DISTINCT ON (
@@ -805,6 +839,14 @@ const getDateRangeAttendanceSummary = async (req, res) => {
             AND COALESCE(pa.auto_punched_out, false) = false
             AND LOWER(COALESCE(pa.out_address, '')) NOT LIKE '%auto punch%'
         ) AS completed_days,
+        COUNT(pa.id) FILTER (
+          WHERE pa.punch_in IS NOT NULL
+            AND pa.punch_out IS NOT NULL
+            AND (
+              COALESCE(pa.auto_punched_out, false) = true
+              OR LOWER(COALESCE(pa.out_address, '')) LIKE '%auto punch%'
+            )
+        ) AS auto_punch_out_days,
         COUNT(pa.id) FILTER (
           WHERE pa.punch_in IS NOT NULL
             AND (
@@ -894,6 +936,7 @@ const getDateRangeAttendanceSummary = async (req, res) => {
       LEFT JOIN sectors sec ON pa.ward_id = sec.sector_id
       LEFT JOIN wards w ON pa.ward_id = w.ward_id
       LEFT JOIN sectors sec_w ON w.sector_id = sec_w.sector_id
+      WHERE 1=1 ${scopeFilter}
       GROUP BY pe.id, pe.full_name, pe.emp_code, pe.mobile, pe.email,
                pe.city_id, pe.zone_id, pe.ward_id, pe.kothi_id,
                COALESCE(wk.ward_name, wk_req.ward_name),
@@ -918,6 +961,7 @@ const getDateRangeAttendanceSummary = async (req, res) => {
       FROM distinct_pe pe
       JOIN zones z ON pe.zone_id = z.zone_id
       JOIN cities c ON pe.city_id = c.city_id
+      WHERE 1=1 ${scopeFilter}
     `;
 
     const finalParams = [...params, ...pageParams];
@@ -943,6 +987,7 @@ const getDateRangeAttendanceSummary = async (req, res) => {
         const attendanceDays  = parseInt(row.attendance_count || 0, 10);
         const leaveDays       = parseInt(row.leave_days || 0, 10);
         const completedDays   = parseInt(row.completed_days || 0, 10);
+        const autoPunchOutDays = parseInt(row.auto_punch_out_days || 0, 10);
         const notPunchedOutDays = parseInt(row.not_punched_out_days || 0, 10);
         const totalRangeDays  = parseInt(row.total_range_days || 0, 10);
         const weekOffDays     = parseInt(row.week_off_days_count || 0, 10);
@@ -962,6 +1007,8 @@ const getDateRangeAttendanceSummary = async (req, res) => {
           unpaid_leave_days: Number(row.unpaid_leave_days||0),
           leave_reviewed_by_name:  row.leave_reviewed_by_name || null,
           completed_days:          completedDays,
+          auto_punch_out_days:     autoPunchOutDays,
+          manual_punch_out_days:   completedDays,
           not_punched_out_days:    notPunchedOutDays,
           total_hours_worked:      parseFloat(row.total_hours_worked || 0).toFixed(2),
           total_range_days:        totalRangeDays,
