@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "app.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test --test-concurrency=2 tests/securityControls.test.js tests/employeeRegistrationRequests.integration.js tests/attendanceImageAccess.integration.js tests/attendanceReportBudget.test.js tests/combinedAttendance.integration.js tests/consentPersistence.integration.js tests/dashboardAssignedCities.integration.js tests/externalAttendance.integration.js tests/punchoutRoutes.test.js tests/punchoutAccountability.integration.js tests/startupDatabase.test.js",
     "start": "npx nodemon app.js",
     "migrate:structure:safe": "node scripts/migrate-structure-safe.js",
     "migrate:structure:safe:dry": "node scripts/migrate-structure-safe.js --dry-run",

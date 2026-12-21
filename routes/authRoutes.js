@@ -506,17 +506,9 @@ router.post("/login", async (req, res) => {
 
     // ✅ 2FA Logic for Admin Role
     if (user.rows[0].role === 'admin') {
-      const otp = Math.floor(100000 + Math.random() * 900000).toString(); // 6 digit OTP
-      const expiry = new Date(Date.now() + 5 * 60000); // 5 minutes
-      
-      await pool.query(
-        "UPDATE users SET login_otp = $1, login_otp_expiry = $2 WHERE user_id = $3",
-        [otp, expiry, user.rows[0].user_id]
-      );
-
       const { sendOTPEmail } = require('../utils/emailService');
-      console.log(`[2FA OTP GENERATED for ${user.rows[0].email}]: ${otp}`); // For easy testing
-      await sendOTPEmail(user.rows[0].email, otp);
+      const delivered = await require('../utils/adminLoginOtp')(pool, user.rows[0], sendOTPEmail);
+      if (!delivered) return res.status(503).json({ error: 'Unable to send verification email. Please retry.' });
 
       return res.json({
         status: "pending_2fa",
@@ -596,7 +588,7 @@ router.post("/login", async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Unable to complete sign-in. Please retry.' });
   }
 });
 
