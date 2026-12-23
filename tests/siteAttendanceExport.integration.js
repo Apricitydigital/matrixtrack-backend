@@ -36,6 +36,8 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
         (50, 101, '2026-12-01', '2026-12-01 09:00:00', '2026-12-01 18:00:00', NULL),
         (50, 101, '2026-12-02', NULL, NULL, 'CL');
       CREATE TABLE supervisor_ward(supervisor_id INT, ward_id INT);
+      ALTER TABLE attendance ADD COLUMN register_status TEXT;
+      INSERT INTO attendance(emp_id,ward_id,date,register_status) VALUES(50,101,'2026-12-03','half-day');
       CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY, full_name TEXT, emp_code TEXT, aadhar_number TEXT, is_active BOOLEAN, city_id INT, zone_id INT, ward_id INT, kothi_id INT);
       INSERT INTO self_attendance_employees VALUES ('${selfId}', 'Asha', 'SA01', '444455556666', TRUE, 1, 10, NULL, 101);
       CREATE TABLE self_attendance_designation_assignments(self_attendance_id UUID, designation_id INT);
@@ -108,7 +110,7 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     let buffer;
     await downloadHandler(
       {
-        query: { group_by: 'simple', start_date: '2026-12-01', end_date: '2026-12-02', format: 'xlsx' },
+        query: { group_by: 'simple', start_date: '2026-12-01', end_date: '2026-12-03', format: 'xlsx' },
         body: {},
         protocol: 'https',
         get: () => 'portal.matrixtrack.in',
@@ -128,7 +130,7 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     await workbook.xlsx.load(buffer);
     const reportSheet = workbook.getWorksheet('Report');
     assert.equal(reportSheet.getRow(2).getCell(1).text, 'Site Name: ICCC Site');
-    assert.equal(reportSheet.getRow(3).getCell(1).text, 'Attendance Duration: 2026-12-01 – 2026-12-02');
+    assert.equal(reportSheet.getRow(3).getCell(1).text, 'Attendance Duration: 2026-12-01 – 2026-12-03');
     const reportRows = reportSheet.getSheetValues();
     const headers = reportRows[5];
     const row = reportRows[6];
@@ -138,12 +140,14 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     assert.equal(row[headers.indexOf('Email ID')], 'ramesh@example.test');
     assert.equal(row[headers.indexOf('Contact Number')], '9000000050');
     assert.equal(row[headers.indexOf('Aadhaar Number')], '111122223333');
+    assert.equal(row[headers.indexOf('HD')], 1);
     assert.equal(row[headers.indexOf('CL')], 1);
     assert.equal(row[headers.indexOf('Site In-charge Remarks')], '2026-12-01: Shift covered properly');
 
     const dailySheet = workbook.getWorksheet('Daily Details');
     assert.ok(dailySheet, 'includes Daily Details sheet');
     const dailyRows = dailySheet.getSheetValues();
+    assert.ok(dailyRows.slice(6).some(r=>r[dailyRows[5].indexOf('Register Attendance')]==='Half Day'));
     assert.equal(dailyRows[6][dailyRows[5].indexOf('Email ID')], 'ramesh@example.test');
     assert.equal(dailyRows[6][dailyRows[5].indexOf('Contact Number')], '9000000050');
     assert.ok(

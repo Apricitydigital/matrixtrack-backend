@@ -22,7 +22,7 @@ const formatSiteReportSheet = (sheet, headers, rows, summaryRowData, siteMeta) =
   sheet.addRow([`Attendance Duration: ${siteMeta.startDate} – ${siteMeta.endDate}`]);
   sheet.mergeCells(3, 1, 3, headers.length);
   sheet.addRow([
-    'P: Present | A: Absent | CL: Casual Leave | SL: Sick / Medical Leave | PL: Paid Leave | L: Leave | WO: Weekly Off | H: Holiday. Times: IST.',
+    'P: Present | HD: Half Day | A: Absent | CL: Casual Leave | SL: Sick / Medical Leave | PL: Paid Leave | L: Leave | WO: Weekly Off | H: Holiday. Times: IST.',
   ]);
   sheet.mergeCells(4, 1, 4, headers.length);
   sheet.addRow(headers.map((h) => h.label || h.key));
@@ -490,7 +490,7 @@ const groupingConfigs = {
       e.phone AS contact_no,
       NULLIF(to_jsonb(e)->>'email','') AS email,
       a.date,
-TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
+a.register_status, TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       TO_CHAR(a.punch_in_time, 'HH24:MI:SS') AS punch_in_time,
       TO_CHAR(a.mid_shift_punch_in_time AT TIME ZONE 'Asia/Kolkata', 'HH24:MI:SS') AS mid_shift_punch_in_time,
       TO_CHAR(a.punch_out_time, 'HH24:MI:SS') AS punch_out_time,
@@ -527,6 +527,7 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
     csvHeaders: ({ baseUrl }) => [
       { key: "sr_no", label: "Sr No." },
       { key: "attendance_date", label: "Date" },
+      { key: "register_status", label: "Register Attendance", formatter: val => ({present:'Present','half-day':'Half Day',absent:'Absent'})[val] || '' },
       { key: "zone_name", label: "Zone", formatter: (val) => val || "-" },
       { key: "ward_name", label: "Site Name", formatter: (val) => val || "-" },
       { key: "department_name", label: "Department", formatter: (val) => val || "-" },
@@ -725,8 +726,8 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       COALESCE(supervisor.emp_code, 'N/A') AS supervisor_emp_code,
       COALESCE(supervisor.phone, 'N/A') AS supervisor_contact,
       COUNT(DISTINCT emp_all.emp_id) AS total_employees,
-      COUNT(DISTINCT CASE WHEN a_yesterday.punch_in_time IS NOT NULL THEN a_yesterday.emp_id END) AS present_yesterday,
-      COUNT(DISTINCT emp_all.emp_id) - COUNT(DISTINCT CASE WHEN a_yesterday.punch_in_time IS NOT NULL THEN a_yesterday.emp_id END) AS absentees_yesterday
+      COUNT(DISTINCT CASE WHEN a_yesterday.punch_in_time IS NOT NULL OR a_yesterday.register_status IN ('present','half-day') THEN a_yesterday.emp_id END) AS present_yesterday,
+      COUNT(DISTINCT emp_all.emp_id) - COUNT(DISTINCT CASE WHEN a_yesterday.punch_in_time IS NOT NULL OR a_yesterday.register_status IN ('present','half-day') THEN a_yesterday.emp_id END) AS absentees_yesterday
     `,
     groupBy: `
       COALESCE(supervisor.user_id, 0),
@@ -753,7 +754,7 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
     `,
     havingClauseBuilder: ({ query }) =>
       parseBooleanFlag(query.absentees_only)
-        ? "HAVING COUNT(DISTINCT emp_all.emp_id) - COUNT(DISTINCT CASE WHEN a_yesterday.punch_in_time IS NOT NULL THEN a_yesterday.emp_id END) > 0"
+        ? "HAVING COUNT(DISTINCT emp_all.emp_id) - COUNT(DISTINCT CASE WHEN a_yesterday.punch_in_time IS NOT NULL OR a_yesterday.register_status IN ('present','half-day') THEN a_yesterday.emp_id END) > 0"
         : "",
     csvHeaders: [
       { key: "supervisor_id", label: "Supervisor ID" },
@@ -806,7 +807,7 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
       w.ward_name AS kothi_name,
       COALESCE(supervisor_agg.supervisor_names, 'Unassigned') AS supervisor_name,
       (SELECT COUNT(*) FROM employee reg WHERE reg.ward_id = w.ward_id) AS total_registered,
-      COUNT(DISTINCT CASE WHEN a.punch_in_time IS NOT NULL THEN a.emp_id END) AS total_present
+      COUNT(DISTINCT CASE WHEN a.punch_in_time IS NOT NULL OR a.register_status IN ('present','half-day') THEN a.emp_id END) AS total_present
     `,
     groupBy: `c.city_name, z.zone_name, w.ward_name, supervisor_agg.supervisor_names`,
     orderBy: "c.city_name, z.zone_name, w.ward_name",
@@ -997,7 +998,7 @@ const createAttendanceDownloadHandler =
             filters.push(`des.designation_id = ANY($${detailParams.length}::int[])`);
           }
           if (absOnlyFlag === true) {
-            filters.push("a.punch_in_time IS NULL");
+            filters.push("a.punch_in_time IS NULL AND COALESCE(a.register_status,'absent')='absent'");
           }
           if (hasPunchInFlag !== null) {
             filters.push(
@@ -1028,7 +1029,7 @@ a.attendance_id,
               e.phone AS contact_no,
               NULLIF(to_jsonb(e)->>'email','') AS email,
 a.date,
-TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,         
+a.register_status, TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
  TO_CHAR(a.punch_in_time, 'HH24:MI:SS') AS punch_in_time,
               TO_CHAR(a.mid_shift_punch_in_time AT TIME ZONE 'Asia/Kolkata', 'HH24:MI:SS') AS mid_shift_punch_in_time,
               TO_CHAR(a.punch_out_time, 'HH24:MI:SS') AS punch_out_time,
@@ -1179,7 +1180,9 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
 
               let status = "A";
 
-              if (row.leave_type) {
+              if (row.register_status === 'half-day') status = 'HD';
+              else if (row.register_status === 'present') status = 'P';
+              else if (row.leave_type) {
                 const upperLeave = String(row.leave_type).toUpperCase();
                 status = ({ SLML: 'SL', ML: 'SL', CASUAL: 'CL', MEDICAL: 'SL', SICK: 'SL', WEEKLY_OFF: 'WO', HOLIDAY: 'H' })[upperLeave] || upperLeave;
               } else if (
@@ -1266,6 +1269,7 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
               sr_no: index + 1,
               ...row,
 
+              HD: row.summary?.HD || 0,
               P: row.summary?.P || 0,
               A: row.summary?.A || 0,
               CL: row.summary?.CL || 0,
@@ -1439,7 +1443,7 @@ TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
         let summaryRowData = null;
         if (requestedGrouping === "detail" && allRows.length > 0) {
           const totalRecords = allRows.length;
-          const presentCount = allRows.filter(r => r.punch_in_time && r.punch_in_time !== '-').length;
+          const presentCount = allRows.filter(r => ['present','half-day'].includes(r.register_status) || (r.punch_in_time && r.punch_in_time !== '-')).length;
 
           summaryRowData = {};
           headers.forEach(h => {

@@ -66,7 +66,7 @@ async function reviewPermission(db,actor,id,body){
  await audit(db,before,row,actor,`${prefix}_${body.decision}`);await notify(db,row);return row;
 }
 async function markAttendance(db,actor,body){
- if(!['present','absent'].includes(body.status))fail('Choose Present or Absent.');
+ if(!['present','half-day','absent'].includes(body.status))fail('Choose Present, Half Day or Absent.');
  const date=await today(db);if(body.date&&body.date!==date)fail('Only today’s attendance can be marked.');
  const e=await employee(db,body.emp_id,true);await access(db,actor,e.ward_id,'pm');
  const request=(await db.query(`SELECT * FROM register_attendance_requests WHERE emp_id=$1 AND requested_by=$2 AND site_id=$3

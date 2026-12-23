@@ -23,7 +23,17 @@ CREATE TABLE IF NOT EXISTS register_attendance_audit (
  actor_id UUID NOT NULL REFERENCES self_attendance_employees(id), action TEXT NOT NULL,
  before_record JSONB, after_record JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
-ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_status TEXT CHECK(register_status IN ('present','absent'));
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_status TEXT;
+-- Upgrade the original inline check once, including on existing installations.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='attendance'::regclass
+    AND conname='attendance_register_status_allowed') THEN
+    ALTER TABLE attendance DROP CONSTRAINT IF EXISTS attendance_register_status_check;
+    ALTER TABLE attendance ADD CONSTRAINT attendance_register_status_allowed
+      CHECK (register_status IN ('present','half-day','absent'));
+  END IF;
+END $$;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_request_id UUID REFERENCES register_attendance_requests(id);
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_marked_by UUID REFERENCES self_attendance_employees(id);
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_marked_at TIMESTAMPTZ;

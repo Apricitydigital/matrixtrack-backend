@@ -17,6 +17,7 @@ async function fixture(run){
    CREATE TABLE self_attendance_notifications(id UUID DEFAULT gen_random_uuid(),self_attendance_id UUID,type TEXT,title TEXT,message TEXT,metadata JSONB);
    CREATE TABLE attendance(attendance_id SERIAL PRIMARY KEY,emp_id INT REFERENCES employee,date DATE,ward_id INT REFERENCES wards,
     punch_in_time TIMESTAMP,punch_out_time TIMESTAMP,punch_in_image TEXT,punch_out_image TEXT,mid_shift_punch_in_time TIMESTAMPTZ,leave_type TEXT,UNIQUE(emp_id,date));`);
+  await db.exec("ALTER TABLE attendance ADD COLUMN register_status TEXT CHECK(register_status IN ('present','absent'))");
   await db.exec(fs.readFileSync('db/migrations/20261026_register_attendance.sql','utf8'));
   await db.exec(fs.readFileSync('db/migrations/20261026_register_attendance.sql','utf8'));
   await db.exec(fs.readFileSync('db/migrations/20261026_supervisor_attendance.sql','utf8'));
@@ -80,8 +81,8 @@ test('duration limits, rejected requests, expiry, and backdating are enforced by
 }));
 test('manual absence is retained and existing punches, leaves and register marks cannot be overwritten',()=>fixture(async({db,api,approve,mark})=>{
  const today=await api.today(db);await approve(1);const absent=await mark(1,'absent');assert.equal(absent.register_status,'absent');await assert.rejects(mark(1,'present'),/already marked/);
- await approve(2);await db.query('INSERT INTO attendance(emp_id,date,ward_id,punch_in_time) VALUES(2,$1,10,$2)',[today,today+' 09:00:00']);await assert.rejects(mark(2),/already marked/);
- await approve(3);await db.query("INSERT INTO attendance(emp_id,date,ward_id,leave_type) VALUES(3,$1,10,'CL')",[today]);await assert.rejects(mark(3),/already marked/);
+ await approve(2);await db.query('INSERT INTO attendance(emp_id,date,ward_id,punch_in_time) VALUES(2,$1,10,$2)',[today,today+' 09:00:00']);await assert.rejects(mark(2),/already marked/);await assert.rejects(mark(2,'half-day'),/already marked/);
+ await approve(3);await db.query("INSERT INTO attendance(emp_id,date,ward_id,leave_type) VALUES(3,$1,10,'CL')",[today]);await assert.rejects(mark(3),/already marked/);await assert.rejects(mark(3,'half-day'),/already marked/);
  await approve(4);await db.query('INSERT INTO attendance(emp_id,date,ward_id) VALUES(4,$1,10)',[today]);assert.equal((await mark(4)).register_status,'present');
  await assert.rejects(db.query('UPDATE attendance SET punch_in_time=$1 WHERE emp_id=1',[today+' 09:00:00']),/attendance_register_evidence/);
 }));
@@ -91,6 +92,32 @@ test('site transfer, missing approval roles and self_attendance employees cannot
  await db.query("UPDATE employee SET emp_code='P1' WHERE emp_id=3");await assert.rejects(request(3),/regular employee/);
  await db.query("DELETE FROM self_attendance_designation_assignments WHERE designation_id=3");await assert.rejects(request(4),/different HO and HOD/);
 }));
+test('half-day requires approval, survives reload and counts as attended once',()=>fixture(async({db,api,approve,mark,call})=>{
+ await assert.rejects(mark(1,'half-day'),/No active/);
+ await approve(1);
+ const today=await api.today(db);
+ await assert.rejects(mark(1,'half-day',id(1),'2000-01-01'),/Only today/);
+ await assert.rejects(mark(1,'half-day',id(4)),/outside/);
+ await assert.rejects(mark(1,'half-day',id(5)),/No active/);
+ await assert.rejects(mark(1,'half-day',id(2)),/Project Head access/);
+ await assert.rejects(mark(1,'halfday'),/Choose Present/);
+ const response=await call('POST','/mark',id(1),{emp_id:1,status:'half-day',date:today});
+ assert.equal(response.code,201);
+ assert.equal(response.data.register_marked_by_name,'Reviewer 1');
+ assert.equal(response.data.punch_in_time,null);
+ assert.equal(response.data.punch_out_time,null);
+ assert.equal((await call('GET','/')).employees.find(e=>e.emp_id===1).register_status,'half-day');
+ const audit=await db.query("SELECT actor_id,after_record FROM register_attendance_audit WHERE action='marked_half-day'");
+ assert.equal(audit.rows[0].actor_id,id(1));
+ assert.equal(audit.rows[0].after_record.attendance.register_status,'half-day');
+ await assert.rejects(mark(1,'absent'),/already marked/);
+ const query=require('../utils/regularTeamAttendance').regularTeamAttendanceQuery([id(1),today.slice(0,7)+'-01',null,today,'',today,0]);
+ const summary=require('../utils/teamAttendanceEmployeeSummary').employeeSummaryQuery([query.cte],query.params);
+ const employee=(await db.query(summary.sql,summary.params)).rows[0].data.find(e=>e.employee_id==='1');
+ assert.equal(employee.days[0].status,'half-day');
+ assert.deepEqual([employee.attended_days,employee.half_days,employee.absent_days],[1,1,0]);
+}));
+
 test('regular employee team attendance includes manual present and absent without fake punch times',()=>fixture(async({db,api,approve,mark})=>{
  await approve(1);await mark(1,'present');await approve(2);await mark(2,'absent');
  const today=await api.today(db),query=require('../utils/regularTeamAttendance').regularTeamAttendanceQuery([id(1),today.slice(0,7)+'-01',null,today,'',today,0]);
