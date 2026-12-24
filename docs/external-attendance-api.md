@@ -16,7 +16,7 @@ The key's city, zone and site restrictions always apply, including to images and
 | `GET /attendance/range?from=2026-10-01&to=2026-10-28` | Regular attendance for a date range, with the same full fields |
 | `GET /attendance/employee/123?from=2026-10-01&to=2026-10-28` | A regular employee's attendance, including full evidence |
 | `GET /self-attendance/attendance/daily?date=2026-10-28` | SelfAttendance punches, approval status, coordinates and images |
-| `GET /attendance/summary?date=2026-10-28` | Daily totals; Register present is included in `total_present` and counted separately |
+| `GET /attendance/summary?date=2026-10-28` | Daily totals; Register present and half-day are included in `total_present`; Register present and absent are also counted separately |
 | `GET /employees` | All registered Employee Master records in scope, including employees with no attendance; mode, face registration and assigned supervisors |
 | `GET /employees/123` | One registered employee with the same directory fields |
 | `GET /supervisors` | Legacy supervisors and self_attendance Project Managers/Project Heads with their permitted assignments and photos |
@@ -67,7 +67,7 @@ Responses containing photos use `Cache-Control: private, no-store`. Never share 
 
 `punch_in` and `punch_out` are clock times in `Asia/Kolkata`; `meta.timezone` makes this explicit. SelfAttendance timestamp fields preserve their offset. Regular legacy timestamp columns represent local wall time; use `date` and clock-time fields when displaying them.
 
-Register attendance is a manual present/absent record: it has no fabricated punch times or punch images. `status: "Present"` and `register_status: "present"` indicate a valid Register mark even when `punch_in` is `null`.
+Register attendance is a manual present/half-day/absent record: it has no fabricated punch times or punch images. `status: "Present"` and `register_status: "present"` indicate a valid Register mark even when `punch_in` is `null`. A half-day has `status: "Half Day"` and `register_status: "half-day"`.
 Attendance endpoints return stored records, not a fabricated absent row for every employee. Use `/employees` to retrieve the complete registered roster, including employees without a mark.
 SelfAttendance employee reports follow the current posting after transfer; original saved location IDs are also returned. Regular attendance remains scoped by its saved attendance site.
 

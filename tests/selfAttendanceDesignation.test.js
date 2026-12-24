@@ -34,12 +34,10 @@ test('reuses existing SelfAttendance mapping without duplicate inserts', async (
   assert.ok(updates.every(q => /WHERE (department_id|designation_id) = \$1/.test(q.sql)));
 });
 
-test('approval upsert applies the dedicated mapping to new and existing master rows', () => {
+test('approval keeps Self Attendance accounts out of the regular employee master', () => {
   const source = fs.readFileSync(path.join(__dirname, '../controllers/supervisorSelfPunchController.js'), 'utf8');
-  assert.match(source, /ensureSelfAttendanceDesignation\(client\)/);
-  assert.match(source, /ON CONFLICT \(emp_code\) DO UPDATE SET\s+designation_id = EXCLUDED.designation_id/);
-  assert.doesNotMatch(source, /SELECT designation_id FROM designation ORDER BY designation_id ASC LIMIT 1/);
-  assert.match(source, /throw empSyncErr/);
+  assert.match(source, /INSERT INTO self_attendance_employees/);
+  assert.doesNotMatch(source, /\b(?:INSERT INTO|UPDATE)\s+employee\b/i);
 });
 
 test('backfill is scoped to self_attendance identity and guards ambiguous phone matches', () => {

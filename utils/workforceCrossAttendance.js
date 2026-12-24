@@ -158,7 +158,7 @@ async function planTransfer(client,target,sources,resolutions={},finalLocation=n
  }
  const sourceLeaveRows=target.kind==='self_attendance'?choices.filter(c=>c.chosen.kind==='regular' && c.chosen.row.leave_type):[];
  if(target.kind==='self_attendance')for(const choice of choices.filter(c=>c.chosen.kind==='regular' && !c.chosen.row.leave_type)){
-  if(!choice.chosen.row.punch_in_time && !choice.chosen.row.mid_shift_punch_in_time && choice.chosen.row.register_status==='present')fail(`Register attendance on ${choice.date} needs review before transfer to Self Attendance. No punch-in will be fabricated.`);
+  if(!choice.chosen.row.punch_in_time && !choice.chosen.row.mid_shift_punch_in_time && ['present','half-day'].includes(choice.chosen.row.register_status))fail(`Register attendance on ${choice.date} needs review before transfer to Self Attendance. No punch-in will be fabricated.`);
   if((await client.query('SELECT 1 FROM self_attendance_leave_requests WHERE self_attendance_id=$1 AND requested_date=$2 AND status=$3',[target.id,choice.date,'approved'])).rows.length)
    fail(`Approved leave in the main account overlaps attendance on ${choice.date}. Reconcile it before transferring.`);
  }

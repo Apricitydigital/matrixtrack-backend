@@ -84,6 +84,11 @@ test('external API returns complete scoped punch, supervisor, register and emplo
   assert.equal(r.body.data.length,2);assert.deepEqual(Array.from(r.body.data,x=>x.status),['Absent','Present']);
   r=await call('getAttendanceSummary',{date:'2026-10-28'},key);
   assert.equal(r.body.data.cities[0].total_present,2);assert.equal(r.body.data.cities[0].total_register_present,1);
+  await db.query(`INSERT INTO attendance(attendance_id,emp_id,ward_id,date,register_status,register_request_id,register_marked_by,register_marked_by_name,register_marked_at)
+   VALUES(6,2,100,'2026-10-26','half-day',$1,$2,'Project Head','2026-10-26 09:00Z')`,[id(90),id(1)]);
+  r=await call('getDailyAttendance',{date:'2026-10-26'},key);assert.equal(r.body.data[0].status,'Half Day');assert.equal(r.body.data[0].register_status,'half-day');
+  r=await call('getAttendanceSummary',{date:'2026-10-26'},key);
+  assert.equal(r.body.data.cities[0].total_present,1);assert.equal(r.body.data.cities[0].total_register_present,0);assert.equal(r.body.data.cities[0].total_register_absent,0);
   r=await call('getFullAttendance',{date:'2026-10-28',limit:2});assert.equal(r.code,200,JSON.stringify(r.body));assert.equal(r.body.pagination.total,4);assert.equal(r.body.data.length,2);
   const firstIds=r.body.data.map(x=>x.employee_kind+':'+x.attendance_id);
   r=await call('getFullAttendance',{date:'2026-10-28',limit:2,page:2});assert.ok(r.body.data.every(x=>!firstIds.includes(x.employee_kind+':'+x.attendance_id)));

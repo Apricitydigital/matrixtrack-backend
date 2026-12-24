@@ -124,6 +124,16 @@ test('actual Supervisor group-photo evidence stays visible in Self attendance af
   assert.equal(f.report(row).punch_in_image,'supervisor-attendance/private/group-in.jpg','Archived evidence survives retirement of the old capture metadata');
  }finally{await f.db.close();}
 });
+test('Register present and half-day marks stop a transfer to Self instead of becoming empty records',async()=>{
+ for(const status of ['present','half-day']){
+  const f=await fixture();try{
+   await f.db.exec('ALTER TABLE attendance ADD COLUMN register_status TEXT');
+   await f.db.query("INSERT INTO attendance(emp_id,date,ward_id,register_status) VALUES(101,'2026-11-24',10,$1)",[status]);
+   const preview=await f.call('/:kind/:id/merge-preview',{body:{sources:[{kind:'regular',id:'101'}]}});
+   assert.equal(preview.code,409,status);assert.match(preview.data.message,/2026-11-24 needs review before transfer/);
+  }finally{await f.db.close();}
+ }
+});
 test('mid-shift-only worked attendance remains present after Supervisor to Self transfer',async()=>{
  const f=await fixture();try{
   await f.db.query("INSERT INTO attendance(emp_id,date,ward_id,mid_shift_punch_in_time,punch_out_time) VALUES(101,'2026-11-24',10,'2026-11-24T04:30:00Z','2026-11-24 18:00')");

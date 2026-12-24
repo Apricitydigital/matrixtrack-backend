@@ -20,7 +20,7 @@ async function fixture(run){const db=new PGlite();try{
  const city={attachCityScope:(req,res,next)=>{req.cityScope=scope(req.user);next();},requireCityScope:()=> (req,res,next)=>next(),buildCityFilterClause:()=>({clause:'',params:[]})};
  const ward={attachKothiScope:(req,res,next)=>{req.kothiScope=req.user.user_id===1?{all:true,ids:[]}:{all:false,ids:req.user.user_id===4?[1002]:[1001,1002]};next();},buildKothiFilterClause:()=>({clause:'',params:[]})};
  const auth=(req,res,next)=>req.user?.user_id?next():res.status(401).json({error:'No session'});
- const deps={express:require('express'),'../config/db':pool,'../middleware/authMiddleware':auth,'../middleware/cityScope':city,'../middleware/kothiScope':ward,'../middleware/permissionMiddleware':permissions,'../utils/attendanceReportDownload':{createAttendanceDownloadHandler:()=>()=>{}}};
+ const deps={express:require('express'),'../config/db':pool,'../middleware/authMiddleware':auth,'../middleware/cityScope':city,'../middleware/kothiScope':ward,'../middleware/permissionMiddleware':permissions,'../utils/attendanceReportDownload':{createAttendanceDownloadHandler:()=>()=>{}},'../utils/attendanceSiteRemarks':{createSiteRemarksHandler:()=>()=>{}}};
  const request=(router,user_id,url='/',query={})=>new Promise((resolve,reject)=>router.handle({method:'GET',url,user:{user_id,role:'super_admin'},query},{code:200,status(n){this.code=n;return this;},json(body){resolve({code:this.code,body});return this;}},error=>reject(error||Error('Route not found'))));
  await run({db,load:relative=>load(relative,deps),request});
  }finally{await db.close();}}
@@ -34,6 +34,12 @@ test('Supervisor Audit uses physical Ward/Zone/City with NULL Sector and enforce
  assert.equal((await request(router,null,'/',query)).code,401);
  assert.deepEqual((await request(router,2,'/',{...query,wardId:2001})).body,[]);
  assert.deepEqual((await request(router,1,'/',{...query,wardId:1002})).body.map(r=>r.ward_id),[1002]);
+}));
+test('Short Attendance counts Register half-days as present and Register absents as not present',()=>fixture(async({db,load,request})=>{
+ await db.exec(`ALTER TABLE attendance ADD COLUMN register_status TEXT;INSERT INTO employee VALUES(4,1001,1),(5,1001,1);
+  INSERT INTO attendance(attendance_id,emp_id,ward_id,date,register_status) VALUES(4,4,1001,'2026-10-31','half-day'),(5,5,1001,'2026-10-31','absent');`);
+ const [row]=(await request(load('routes/attendanceRoutes.js'),1,'/short-report',{cityName:'City A',date:'2026-10-31',kothiId:'1001'})).body;
+ assert.equal(Number(row.total_registered_employees),3);assert.equal(Number(row.total_present_employees),2);assert.deepEqual(row.present_emp_ids,[1,4]);
 }));
 test('Short Attendance returns physical Ward labels/IDs and cannot bypass assigned Ward scope',()=>fixture(async({load,request})=>{
  const router=load('routes/attendanceRoutes.js'),query={cityName:'City A',date:'2026-10-31'};

@@ -75,7 +75,7 @@ const regularSelect = `SELECT a.attendance_id::text AS attendance_id,'regular' A
   ${actor('um', 'user')} AS mid_shift_punched_in_by,${actor('pr', 'self_attendance', 'pr.full_name', 'pr.selfie_url')} AS register_actor,
   CASE WHEN to_jsonb(a)->>'register_status' IS NOT NULL THEN 'register'
    WHEN to_jsonb(a)->>'supervisor_in_by' IS NOT NULL OR to_jsonb(a)->>'supervisor_out_by' IS NOT NULL THEN 'supervisor' ELSE 'punch' END AS attendance_source,
-  CASE WHEN to_jsonb(a)->>'register_status'='present' THEN 'Present' WHEN to_jsonb(a)->>'register_status'='absent' THEN 'Absent'
+  CASE WHEN to_jsonb(a)->>'register_status'='present' THEN 'Present' WHEN to_jsonb(a)->>'register_status'='half-day' THEN 'Half Day' WHEN to_jsonb(a)->>'register_status'='absent' THEN 'Absent'
    WHEN a.punch_in_time IS NOT NULL AND a.punch_out_time IS NOT NULL THEN 'Completed'
    WHEN a.punch_in_time IS NOT NULL OR a.mid_shift_punch_in_time IS NOT NULL THEN 'In Progress'
    WHEN a.leave_type IS NOT NULL THEN 'On Leave' ELSE 'Absent' END AS status
@@ -210,7 +210,7 @@ const getAttendanceSummary = endpoint(async (req,res) => {
   const {from}=dates(req.query,true),params=[from];
   const where=scope(req,params,siteColumns);
   const result=await pool.query(`SELECT c.city_id,c.city_name,
-   COUNT(DISTINCT e.emp_id) FILTER(WHERE to_jsonb(a)->>'register_status'='present' OR a.punch_in_time IS NOT NULL OR a.mid_shift_punch_in_time IS NOT NULL) AS total_present,
+   COUNT(DISTINCT e.emp_id) FILTER(WHERE to_jsonb(a)->>'register_status' IN ('present','half-day') OR a.punch_in_time IS NOT NULL OR a.mid_shift_punch_in_time IS NOT NULL) AS total_present,
    COUNT(DISTINCT e.emp_id) FILTER(WHERE a.punch_in_time IS NOT NULL AND a.punch_out_time IS NOT NULL) AS total_completed,
    COUNT(DISTINCT e.emp_id) FILTER(WHERE a.punch_in_time IS NOT NULL AND a.punch_out_time IS NULL) AS total_in_progress,
    COUNT(DISTINCT e.emp_id) FILTER(WHERE a.auto_punched_out=true) AS total_auto_punched_out,

@@ -253,7 +253,7 @@ router.get("/short-report", async (req, res) => {
 
     COUNT(
       DISTINCT CASE
-        WHEN a.punch_in_time IS NOT NULL OR to_jsonb(a)->>'register_status'='present'
+        WHEN a.punch_in_time IS NOT NULL OR to_jsonb(a)->>'register_status' IN ('present','half-day')
         THEN e.emp_id
       END
     ) AS total_present_employees,
@@ -303,7 +303,7 @@ router.get("/short-report", async (req, res) => {
     ARRAY_REMOVE(
       ARRAY_AGG(
         DISTINCT CASE
-          WHEN a.punch_in_time IS NOT NULL OR to_jsonb(a)->>'register_status'='present'
+          WHEN a.punch_in_time IS NOT NULL OR to_jsonb(a)->>'register_status' IN ('present','half-day')
           THEN e.emp_id
         END
       ),
