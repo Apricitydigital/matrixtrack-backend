@@ -20,3 +20,7 @@ The app requests `view=employees` on the same endpoint. All existing role, site,
 `working_days` counts distinct dates through today IST, excluding dates classified as weekly-off, holiday or upcoming by the existing source report. Regular attendance retains its existing calendar rules; no new off-day, holiday, join-date or payroll entitlement rules are introduced. `attended_days` counts distinct Present and Half-day dates through today; half-days are also shown separately. Pending/rejected attempts do not count as attended. Approved leave, absent and pending counts are separate. These are attendance-report counts, not payable-day calculations. Site names reflect current assignments, as in the existing daily report, not a historical transfer ledger.
 
 No schema migration or attendance mutation is required. Deploy this backward-compatible backend addition before distributing the app build.
+
+## Punch photos
+
+`GET /api/self-attendance/team-attendance/photos?employee_kind=regular|self_attendance&employee_id=ID&month=YYYY-MM` returns `{date, punch_in, punch_out}` for each day that has a photo. The app requests it when one employee is opened. Role and current-site rules match the report, and an employee outside the viewer's sites returns an empty list. Links expire after 15 minutes. Links starting with `/` are relative to the API base URL. Deploy this endpoint before the app build that uses it.

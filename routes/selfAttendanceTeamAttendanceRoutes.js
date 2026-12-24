@@ -85,6 +85,17 @@ router.get('/missed-punch-outs', wrap(async (req, res) => {
   res.json({success:true,...report});
 }));
 
+router.get('/photos', wrap(async (req, res) => {
+  const { employee_kind: kind, employee_id: employeeId, month } = req.query;
+  const validId = kind === 'regular' ? /^[1-9]\d{0,9}$/.test(employeeId) && Number(employeeId) <= 2147483647
+    : kind === 'self_attendance' && /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(employeeId);
+  if (!validId || !/^(19|20)\d{2}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ success: false, message: 'Choose a valid employee and month.' });
+  const data = await require('../utils/teamAttendancePhotos').teamAttendancePhotos(pool, {
+    viewer: req.self_attendance.self_attendance_id, kind, employeeId, month, sign: require('../utils/s3SelfPunch').getSignedS3Url,
+  });
+  res.json({ success: true, data });
+}));
+
 router.get('/', wrap(async (req, res) => {
   const employeeType=req.query.employeeType||'all';
   const view=req.query.view||'records';

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { PGlite } = require('@electric-sql/pglite');
+Object.assign(process.env, { JWT_SECRET: 'team-photo-test', AWS_S3_BUCKET: 'photo-test-bucket' });
 
 async function main() {
   const db = new PGlite();
@@ -68,6 +69,8 @@ async function main() {
       '../utils/regularTeamAttendance':require('../utils/regularTeamAttendance'),
       '../utils/combinedTeamAttendance':require('../utils/combinedTeamAttendance'),
       '../utils/teamAttendanceEmployeeSummary':require('../utils/teamAttendanceEmployeeSummary'),
+      '../utils/teamAttendancePhotos':require('../utils/teamAttendancePhotos'),
+      '../utils/s3SelfPunch':{getSignedS3Url:async key=>key?`signed:${key}`:null},
     });
     async function request(actor, query = {}, url = '/') {
       const req = { self_attendance: { self_attendance_id: id(actor) }, query };
@@ -167,6 +170,37 @@ async function main() {
     await db.query('UPDATE self_attendance_records_blocks SET is_blocked=FALSE WHERE self_attendance_id=$1',[id(10)]);
     const restored=await request(1,{month:'2026-10',view:'employees'});
     assert.equal(restored.body.data[0].employee_id,id(10));assert.equal(restored.body.data[0].is_attendance_blocked,false);
+    // Photos: one employee and month at a time, only inside the viewer's assigned sites.
+    await db.exec(`ALTER TABLE self_attendance_records ADD COLUMN punch_in_photo_url TEXT,ADD COLUMN punch_out_photo_url TEXT,ADD COLUMN transfer_original JSONB;
+      UPDATE self_attendance_records SET punch_in_photo_url='self/in.jpg',punch_out_photo_url='self/out.jpg' WHERE date='2026-10-15';
+      UPDATE self_attendance_records SET punch_in_photo_url='self/pending.jpg' WHERE date='2026-10-14';
+      UPDATE self_attendance_records SET punch_in_photo_url='https://photo-test-bucket.s3.amazonaws.com/attendance/moved.jpg' WHERE date='2026-10-13';
+      UPDATE attendance SET supervisor_in_by=NULL,supervisor_in_name=NULL,punch_in_image='attendance/1-in.jpg',punch_out_image='attendance/1-out.jpg' WHERE emp_id=1;
+      INSERT INTO attendance(emp_id,date,punch_in_image) VALUES(2,'2026-10-15','attendance/outside.jpg');`);
+    const photos=(actor,query)=>request(actor,{month:'2026-10',...query},'/photos');
+    const own=await photos(1,{employee_kind:'self_attendance',employee_id:id(10)});
+    assert.equal(own.code,200);
+    const byDate=Object.fromEntries(own.body.data.map(r=>[r.date,r]));
+    assert.deepEqual({...byDate['2026-10-15']},{date:'2026-10-15',punch_in:'signed:self/in.jpg',punch_out:'signed:self/out.jpg'});
+    assert.equal(byDate['2026-10-14'].punch_in,'signed:self/pending.jpg','A late punch awaiting approval keeps its photo');
+    assert.equal(byDate['2026-10-14'].punch_out,null);
+    assert.equal(byDate['2026-10-13'].punch_in,'signed:attendance/moved.jpg','A full S3 link is signed by its key');
+    assert.ok(!byDate['2026-10-12'],'Days without photos are left out');
+    const regularPhotos=(await photos(1,{employee_kind:'regular',employee_id:'1'})).body.data;
+    assert.equal(regularPhotos.length,1);
+    for(const [field,type,ref] of [['punch_in','IN','attendance/1-in.jpg'],['punch_out','OUT','attendance/1-out.jpg']]){
+      const link=new URL('http://test'+regularPhotos[0][field]);
+      assert.equal(link.pathname,'/app/attendance/employee/image');
+      assert.ok(require('../utils/attendanceImageAccess').verifyImageAccess(link.searchParams.get('image_access'),link.searchParams.get('attendance_id'),type,ref));
+    }
+    const {rows:[capture]}=await db.query(`INSERT INTO supervisor_attendance_captures(actor_id,site_id,request_key,image_digest,punch_type,group_capture,image_key,result)
+      VALUES($1,1,'k','d','in',FALSE,'captures/in.jpg','{}') RETURNING id`,[id(10)]);
+    await db.query('UPDATE attendance SET supervisor_in_capture=$1,punch_in_image=NULL WHERE emp_id=1',[capture.id]);
+    assert.equal((await photos(1,{employee_kind:'regular',employee_id:'1'})).body.data[0].punch_in,'signed:captures/in.jpg');
+    assert.deepEqual([...(await photos(1,{employee_kind:'regular',employee_id:'2'})).body.data],[],'Photos outside assigned sites stay hidden');
+    assert.deepEqual([...(await photos(1,{employee_kind:'self_attendance',employee_id:id(11)})).body.data],[],'Photos outside assigned sites stay hidden');
+    assert.equal((await photos(4,{employee_kind:'regular',employee_id:'1'})).code,403);
+    for(const query of [{},{employee_kind:'other',employee_id:'1'},{employee_kind:'regular',employee_id:id(10)},{employee_kind:'regular',employee_id:'99999999999'},{employee_kind:'self_attendance',employee_id:'1'},{employee_kind:'regular',employee_id:'1',month:'2026-13'}])assert.equal((await photos(1,query)).code,400);
     console.log('Team attendance: role access, site isolation, historical months, inactive history, statuses, filters and pagination passed.');
   } finally { await db.close(); }
 }
