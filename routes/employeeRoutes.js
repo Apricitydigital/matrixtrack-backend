@@ -107,6 +107,7 @@ router.get(
         ds.designation_name AS designation,
         e.face_embedding,
         e.aadhar_no,
+        e.uan,
         e.aadhar_url,
         COALESCE(e.self_attendance_enabled, false) AS self_attendance_enabled,
         (

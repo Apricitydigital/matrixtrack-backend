@@ -67,7 +67,7 @@ async function main(){
     await db.exec(`CREATE TABLE wards(ward_id INT PRIMARY KEY,sector_id INT);
       INSERT INTO wards VALUES(1,1),(2,2);
       CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,mobile TEXT,email TEXT,emp_code TEXT,aadhar_number TEXT,is_active BOOLEAN);
-      CREATE TABLE self_punch_requests(id UUID PRIMARY KEY,full_name TEXT,mobile TEXT,email TEXT,emp_code TEXT,aadhar_number TEXT,status TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,aadhar_doc_url TEXT,selfie_url TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW());
+      CREATE TABLE self_punch_requests(id UUID PRIMARY KEY,full_name TEXT,mobile TEXT,email TEXT,emp_code TEXT,aadhar_number TEXT,status TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,aadhar_doc_url TEXT,selfie_url TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),uan TEXT,no_uan BOOLEAN NOT NULL DEFAULT FALSE);
       CREATE TABLE employee(emp_id SERIAL PRIMARY KEY,emp_code TEXT,name TEXT,phone TEXT,designation_id INT);
       CREATE TABLE self_punch_request_logs(request_id UUID,action TEXT,performed_by_type TEXT,performed_by_id INT,note TEXT);
       CREATE TABLE self_attendance_records(id SERIAL,self_attendance_id UUID,date DATE,punch_in TIMESTAMPTZ);`);
@@ -96,6 +96,22 @@ async function main(){
     const flatRequest=(await db.query("SELECT ward_id,kothi_id FROM self_punch_requests WHERE emp_code='UNIQUE'")).rows[0];
     assert.equal(flatRequest.ward_id,null,'The real registration handler accepts a retired NULL parent');
     assert.equal(flatRequest.kothi_id,2,'Registration saves the exact physical Ward ID');
+    // UAN: a 12-digit number or an explicit "No UAN".
+    const uan='001122334455',person=n=>({mobile:`98000000${n}`,email:`uan${n}@example.test`,emp_code:`UAN${n}`,aadhar_number:`8888888888${n}`});
+    const saved=async n=>(await db.query('SELECT uan,no_uan FROM self_punch_requests WHERE emp_code=$1',[`UAN${n}`])).rows[0];
+    for(const bad of [{uan:'123'},{uan:'12345678901a'},{uan:'',no_uan:'false'},{no_uan:'false'},{uan,no_uan:'true'}]){
+      const res=await submit({...person(10),...bad});assert.equal(res.code,400,JSON.stringify(bad));assert.match(res.body.errors.uan,/12-digit UAN/);
+    }
+    assert.equal((await submit({...person(11),uan,no_uan:'false'})).code,201);
+    assert.deepEqual(await saved(11),{uan,no_uan:false});
+    const usedUploads=uploads,used=await submit({...person(12),uan,no_uan:'false'});
+    assert.equal(used.code,409,'One UAN belongs to one person');assert.match(used.body.errors.uan,/already/);assert.equal(uploads,usedUploads);
+    assert.equal((await submit({...person(12),uan:'',no_uan:'true'})).code,201);
+    assert.deepEqual(await saved(12),{uan:null,no_uan:true});
+    assert.equal((await submit(person(13))).code,201,'Installed apps without the UAN field can still register');
+    assert.deepEqual(await saved(13),{uan:null,no_uan:false});
+    await db.query("UPDATE self_punch_requests SET status='rejected' WHERE emp_code='UAN11'");
+    assert.equal((await submit({...person(14),uan,no_uan:'false'})).code,201,'A rejected request releases its UAN');
     const beforeUploads=uploads;
     const simultaneous=await Promise.all([
       submit({mobile:'9666666666',email:'race1@example.test',emp_code:'RACE1',aadhar_number:'666666666666'}),

@@ -99,7 +99,7 @@ router.get('/photos', wrap(async (req, res) => {
 router.get('/', wrap(async (req, res) => {
   const employeeType=req.query.employeeType||'all';
   const view=req.query.view||'records';
-  if(!['records','employees'].includes(view))return res.status(400).json({success:false,message:'Choose a valid attendance view.'});
+  if(!['records','employees','suggestions'].includes(view))return res.status(400).json({success:false,message:'Choose a valid attendance view.'});
   if(!['all','regular','self_attendance'].includes(employeeType))return res.status(400).json({success:false,message:'Choose an employee type.'});
   const today = todayIST();
   const month = req.query.month || today.slice(0, 7);
@@ -127,7 +127,7 @@ router.get('/', wrap(async (req, res) => {
   }
   const start = `${month}-01`;
   const params = [req.self_attendance.self_attendance_id,start,site||null,day||null,search,today,(page-1)*50,cityId||null,zoneId||null];
-  if(employeeType==='regular'){
+  if(employeeType==='regular'&&view!=='suggestions'){
     const query=require('../utils/regularTeamAttendance').regularTeamAttendanceQuery(params);
     const selected=view==='employees'?require('../utils/teamAttendanceEmployeeSummary').employeeSummaryQuery([query.cte],query.params):query;
     const result=await pool.query(selected.sql,selected.params);
@@ -166,6 +166,18 @@ router.get('/', wrap(async (req, res) => {
     LEFT JOIN self_attendance_records a ON a.self_attendance_id=p.id AND a.date=d::date
     WHERE ($4::date IS NULL OR d::date=$4::date)
   )`;
+  if(view==='suggestions'){
+    // Runs on every pause in typing, so it reads only `scoped`: Postgres skips the unused month records.
+    const people=[];
+    if(employeeType!=='regular')people.push(`${cte} SELECT 'self_attendance' AS employee_kind,id::text AS employee_id,full_name,emp_code,kothi_id AS site_id FROM scoped`);
+    if(employeeType!=='self_attendance')people.push(`${require('../utils/regularTeamAttendance').regularTeamAttendanceQuery(params).cte} SELECT 'regular',emp_id::text,name,emp_code,ward_id FROM scoped`);
+    const {rows}=await pool.query(`SELECT m.employee_kind,m.employee_id,m.full_name,m.emp_code,w.ward_name AS site_name
+      FROM (${people.map(sql=>`(${sql})`).join(' UNION ALL ')}) m(employee_kind,employee_id,full_name,emp_code,site_id) LEFT JOIN wards w ON w.ward_id=m.site_id
+      -- First names that start with the text, then later words or codes that do, then any other match.
+      ORDER BY CASE strpos(lower(concat(' ',m.full_name,' ',m.emp_code)),' '||lower($5)) WHEN 1 THEN 0 WHEN 0 THEN 2 ELSE 1 END,
+        m.full_name,m.employee_kind,m.employee_id LIMIT 8 OFFSET $7`,params);
+    return res.json({success:true,data:rows,view});
+  }
   if(view==='employees'){
     const ctes=[cte];
     if(employeeType==='all')ctes.push(require('../utils/regularTeamAttendance').regularTeamAttendanceQuery(params).cte);

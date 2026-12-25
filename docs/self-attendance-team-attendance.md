@@ -21,6 +21,12 @@ The app requests `view=employees` on the same endpoint. All existing role, site,
 
 No schema migration or attendance mutation is required. Deploy this backward-compatible backend addition before distributing the app build.
 
+## Name suggestions
+
+`view=suggestions` on the same endpoint returns up to 8 people for the text typed so far: `{employee_kind, employee_id, full_name, emp_code, site_name}`. The role, site, city, zone and employee-type rules match the report. First names that start with the text come first, then later words and codes, then any other match. It does not read attendance, so it stays fast while typing. Searching the summary for a suggestion's `full_name emp_code` finds that person.
+
+Deploy this view before the app build that uses it. Older servers answer 400, and the app then shows no suggestions while its normal search keeps working.
+
 ## Punch photos
 
 `GET /api/self-attendance/team-attendance/photos?employee_kind=regular|self_attendance&employee_id=ID&month=YYYY-MM` returns `{date, punch_in, punch_out}` for each day that has a photo. The app requests it when one employee is opened. Role and current-site rules match the report, and an employee outside the viewer's sites returns an empty list. Links expire after 15 minutes. Links starting with `/` are relative to the API base URL. Deploy this endpoint before the app build that uses it.

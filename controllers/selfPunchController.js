@@ -167,6 +167,8 @@ const resolveValidWardId = async (client, wardIdRaw, kothiIdRaw = null) => {
   return null;
 };
 
+const readUan = ({ uan, no_uan }) => ({ uan: String(uan || '').trim() || null, no_uan: String(no_uan) === 'true' });
+
 const validateInput = (reqBody, reqFiles) => {
   const errors = {};
 
@@ -186,6 +188,12 @@ const validateInput = (reqBody, reqFiles) => {
 
   if (!aadhar_number || !/^\d{12}$/.test(aadhar_number)) {
     errors.aadhar_number = "Aadhar number must be exactly 12 digits.";
+  }
+
+  // Installed apps that predate the UAN field send neither value.
+  if (reqBody.uan !== undefined || reqBody.no_uan !== undefined) {
+    const { uan, no_uan } = readUan(reqBody);
+    if (no_uan ? uan : !/^\d{12}$/.test(uan)) errors.uan = "Enter a 12-digit UAN or select No UAN.";
   }
 
   if (!city_id || isNaN(parseInt(city_id, 10))) errors.city_id = "Valid city_id is required.";
@@ -229,6 +237,7 @@ const submitRequest = async (req, res) => {
     emp_code
   } = req.body;
 
+  const { uan, no_uan } = readUan(req.body);
   const sanitizedEmpCode = sanitizeString(emp_code) || null;
 
   const sanitizedFullName = sanitizeString(full_name);
@@ -259,6 +268,13 @@ const submitRequest = async (req, res) => {
       return res.status(409).json({ success: false, message: identityConflict.source === 'account'
         ? 'A self_attendance account already exists for this mobile, email, employee code or Aadhaar. Use the existing account; ask an administrator to correct its details.'
         : 'A self_attendance request already exists for this mobile, email, employee code or Aadhaar. Check the existing request instead of registering again.' });
+    }
+
+    if (uan && (await client.query(
+      "SELECT 1 FROM self_punch_requests WHERE uan = $1 AND status IN ('pending', 'approved') LIMIT 1", [uan]
+    )).rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, errors: { uan: 'This UAN is already used in another request.' } });
     }
 
     // Daily cap: max 10 requests per mobile per day (IST)
@@ -327,8 +343,8 @@ const submitRequest = async (req, res) => {
         id, full_name, mobile, email, aadhar_number, 
         aadhar_doc_url, selfie_url, 
         city_id, zone_id, ward_id, kothi_id, 
-        emp_code, status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending')
+        emp_code, uan, no_uan, status
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending')
       RETURNING id;
     `;
 
@@ -351,7 +367,9 @@ const submitRequest = async (req, res) => {
       parseInt(zone_id, 10),
       safeWardId,
       safeKothiId,
-      sanitizedEmpCode
+      sanitizedEmpCode,
+      uan,
+      no_uan
     ]);
 
     // 4b. Record Biometric & Aadhaar Consent Log (DPDP Act Compliance)

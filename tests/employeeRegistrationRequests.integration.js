@@ -13,7 +13,7 @@ async function fixture(run){const db=new PGlite();try{
  CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,emp_code TEXT,mobile TEXT,is_active BOOLEAN DEFAULT TRUE);
  CREATE TABLE self_attendance_designation_assignments(self_attendance_id UUID,designation_id INT);
  CREATE TABLE self_attendance_site_access(self_attendance_id UUID,kothi_id INT);
- CREATE TABLE self_punch_requests(emp_code TEXT,mobile TEXT,status TEXT);
+ CREATE TABLE self_punch_requests(emp_code TEXT,mobile TEXT,status TEXT,uan TEXT);
  CREATE TABLE permissions(id SERIAL PRIMARY KEY,module TEXT,action TEXT);
  CREATE TABLE employee(emp_id SERIAL PRIMARY KEY,name TEXT,emp_code TEXT UNIQUE,aadhar_no TEXT,phone TEXT,no_personal_phone BOOLEAN,ward_id INT,designation_id INT,aadhar_url TEXT,face_embedding TEXT,self_attendance_enabled BOOLEAN DEFAULT FALSE);
  `);
@@ -67,6 +67,13 @@ test('UAN is unique across pending and approved identities including late confli
  await assert.rejects(transaction(c=>service.review(c,first.id,1,all,'approve','')),e=>e.status===409);
  await assert.rejects(db.query("INSERT INTO employee(name,emp_code,uan) VALUES('Other','OTHER',$1)",[first.uan]),e=>e.code==='23505');
  assert.equal((await db.query('SELECT status FROM employee_registration_requests')).rows[0].status,'pending');
+}));
+test('a professional request reserves its UAN until it is rejected',()=>fixture(async({db,submit})=>{
+ const uan='001122334455';
+ await db.query("INSERT INTO self_punch_requests(emp_code,status,uan) VALUES('PRO','approved',$1)",[uan]);
+ await assert.rejects(submit(1,id(1),{uan}),e=>e.status===409&&/^UAN/.test(e.message));
+ await db.query("UPDATE self_punch_requests SET status='rejected'");
+ assert.equal((await submit(1,id(1),{uan})).uan,uan);
 }));
 test('duplicate identity, retry idempotency, competing approval and rejection reason',()=>fixture(async({db,submit,transaction,row})=>{
  const first=await submit(1);const replay=await submit(1);assert.equal(first.id,replay.id);assert.equal(replay.replayed,true);

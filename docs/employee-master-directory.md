@@ -6,4 +6,6 @@ Self Attendance rows use `self:<UUID>` directory IDs, an explicit `record_source
 
 The web search, filters, totals, pagination and exports include these directory rows. They are excluded from numeric regular-attendance metadata calls. Their profile/document actions open their existing Self Attendance registration under its existing access permissions; they never invoke regular-employee edit/delete/media endpoints. Missing registrations do not generate profile links. Private selfie/document storage references and encrypted Aadhaar are not exposed by this directory projection.
 
+Every row includes `uan`: from the employee record for regular employees, and from the registration request for Self Attendance accounts. It is null when none was given.
+
 Deploy backend and frontend for the opt-in directory behavior. No migration or mobile release is required.

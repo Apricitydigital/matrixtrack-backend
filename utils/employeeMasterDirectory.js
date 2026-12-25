@@ -11,7 +11,7 @@ async function standaloneSelfAttendance(db, cityScope, siteScope, regularRows=[]
     COALESCE(dep.department_name,'Self Attendance') AS department,
     COALESCE(ds.designation_name,'Self Attendance') AS designation,
     TRUE AS is_self_attendance,TRUE AS self_attendance_enabled,'professional'::text AS attendance_mode,
-    NULL::text AS aadhar_no,NULL::text AS aadhar_url,
+    NULL::text AS aadhar_no,request.uan,NULL::text AS aadhar_url,
     (NULLIF(to_jsonb(p)->>'selfie_url','') IS NOT NULL) AS face_registered,
     (NULLIF(to_jsonb(p)->>'aadhar_doc_url','') IS NOT NULL) AS has_document,
     COALESCE((to_jsonb(p)->>'no_personal_phone')::boolean,FALSE) AS no_personal_phone
