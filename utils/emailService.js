@@ -34,10 +34,9 @@ async function sendEmail(to, subject, text, html = "") {
     };
 
     const info = await transporter.sendMail(mailOptions);
-    console.log("Email sent: " + info.response);
     return { success: true, info };
   } catch (error) {
-    console.error("Error sending email:", error);
+    console.error("Email delivery failed");
     // Even if it fails, we return false rather than throwing so the server doesn't crash
     return { success: false, error };
   }
