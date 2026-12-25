@@ -10,7 +10,7 @@ const employeeList=(query,standalone)=>{
   multer:()=>({single:()=>noop}),'multer-s3':()=>({}),'../config/awsConfig':{},
   '../utils/faceImage':{buildPublicFaceUrl:()=>null},'../utils/backblaze':{isBackblazeUrl:()=>false},
   '../middleware/authMiddleware':noop,'../middleware/permissionMiddleware':{authorize:()=>noop},
-  '../controllers/employeeBulkImportController':{},
+  '../controllers/employeeBulkImportController':{},'../controllers/employeeUanController':{},
   '../middleware/cityScope':{attachCityScope:noop,requireCityScope:()=>noop,buildCityFilterClause:()=>({clause:'',params:[]})},
   '../middleware/kothiScope':{attachKothiScope:noop,buildKothiFilterClause:()=>({clause:'',params:[]})},
   '../utils/employeeMasterDirectory':{standaloneSelfAttendance:standalone},
@@ -55,6 +55,9 @@ test('Employee Master includes Jay and standalone active Self Attendance within 
   await db.exec("UPDATE employee SET uan='001122334455';UPDATE self_punch_requests SET uan='001122334466'");
   const directory=await employeeList((sql,params)=>db.query(sql,params),standaloneSelfAttendance)({include_self_attendance:'true'},all,all);
   assert.deepEqual(Object.fromEntries(directory.map(p=>[p.name,p.uan])),{'Linked Worker':'001122334455','Jay Vishwakarma':'001122334466','Different Worker':null,Outside:null});
+  await db.exec("UPDATE employee SET uan=NULL;INSERT INTO self_punch_requests(id,uan) VALUES('linked','001122334477')");
+  const fallback=await employeeList((sql,params)=>db.query(sql,params),standaloneSelfAttendance)({include_self_attendance:'true'},all,all);
+  assert.equal(fallback.find(p=>p.name==='Linked Worker').uan,'001122334477','a UAN given only on the registration request is still shown');
  }finally{await db.close();}
 });
 
