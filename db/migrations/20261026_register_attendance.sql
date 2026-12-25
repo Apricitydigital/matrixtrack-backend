@@ -38,10 +38,15 @@ ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_request_id UUID REFEREN
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_marked_by UUID REFERENCES self_attendance_employees(id);
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_marked_at TIMESTAMPTZ;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS register_marked_by_name TEXT;
+-- Half-days are marked directly by Project Heads, so they need no approval request.
+ALTER TABLE register_attendance_audit ALTER COLUMN request_id DROP NOT NULL;
+-- Keep this constraint name: an older release re-adds its strict rule if the name is missing.
 DO $$ BEGIN
- IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conname='attendance_register_evidence' AND conrelid='attendance'::regclass) THEN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conname='attendance_register_evidence' AND conrelid='attendance'::regclass
+   AND pg_get_constraintdef(oid) LIKE '%half-day%') THEN
+  ALTER TABLE attendance DROP CONSTRAINT IF EXISTS attendance_register_evidence;
   ALTER TABLE attendance ADD CONSTRAINT attendance_register_evidence CHECK(register_status IS NULL OR
-   (register_request_id IS NOT NULL AND register_marked_by IS NOT NULL AND register_marked_at IS NOT NULL
+   ((register_request_id IS NOT NULL OR register_status='half-day') AND register_marked_by IS NOT NULL AND register_marked_at IS NOT NULL
     AND punch_in_time IS NULL AND punch_out_time IS NULL AND mid_shift_punch_in_time IS NULL AND leave_type IS NULL));
  END IF;
 END $$;

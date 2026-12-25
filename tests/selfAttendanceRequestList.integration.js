@@ -44,7 +44,8 @@ test('overlapping sector and ward IDs return one request, consistent paging and 
       CREATE TABLE department(department_id INT, department_name TEXT);
       CREATE TABLE self_punch_requests(id UUID PRIMARY KEY, full_name TEXT, mobile TEXT, email TEXT,
         emp_code TEXT, status TEXT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ,
-        city_id INT, zone_id INT, ward_id INT, kothi_id INT, aadhar_number TEXT, selfie_url TEXT, aadhar_doc_url TEXT);
+        city_id INT, zone_id INT, ward_id INT, kothi_id INT, aadhar_number TEXT, selfie_url TEXT, aadhar_doc_url TEXT,
+        uan TEXT, no_uan BOOLEAN NOT NULL DEFAULT FALSE);
       CREATE TABLE self_attendance_records(self_attendance_id UUID, date DATE, punch_in TIMESTAMPTZ, punch_out TIMESTAMPTZ);
       INSERT INTO cities VALUES(1,'City');
       INSERT INTO zones VALUES(10,1,'Zone');
@@ -55,6 +56,8 @@ test('overlapping sector and ward IDs return one request, consistent paging and 
          'MP08976','approved',NOW(),NOW(),1,10,5,100,'123456789012',NULL,NULL),
         ('22222222-2222-2222-2222-222222222222','Legacy User','9876543211','legacy@example.com',
          'LEGACY','approved',NOW(),NOW(),1,10,100,100,'999999999999',NULL,NULL);
+      UPDATE self_punch_requests SET uan='001122334455' WHERE emp_code='MP08976';
+      UPDATE self_punch_requests SET no_uan=TRUE WHERE emp_code='LEGACY';
     `);
     controller = load('supervisorSelfPunchController.js');
     const approved = load('approvedSelfAttendanceController.js');
@@ -63,6 +66,8 @@ test('overlapping sector and ward IDs return one request, consistent paging and 
     assert.equal(new Set(all.data.map(x => x.id)).size, 2);
     assert.equal(all.pagination.total, 2);
     assert.ok(all.data.every(x => x.ward_name === 'Correct Ward'));
+    assert.deepEqual(Object.fromEntries(all.data.map(x => [x.emp_code, [x.uan, x.no_uan]])),
+      { MP08976: ['001122334455', false], LEGACY: [null, true] });
     const first = await run(controller.getRequests, { status: 'approved', limit: 1, page: 1 });
     const second = await run(controller.getRequests, { status: 'approved', limit: 1, page: 2 });
     assert.notEqual(first.data[0].id, second.data[0].id);
@@ -77,6 +82,7 @@ test('overlapping sector and ward IDs return one request, consistent paging and 
       const exported = await run(approved.getApprovedList, filter);
       assert.equal(exported.data.length, 1);
       assert.equal(exported.data[0].id, list.data[0].id);
+      assert.equal(exported.data[0].uan, '001122334455');
     }
     const ward = await run(controller.getRequests, { status: 'approved', ward_id: '5' });
     assert.equal(ward.data.length, 2, 'legacy ward references use the same canonical sector filter');

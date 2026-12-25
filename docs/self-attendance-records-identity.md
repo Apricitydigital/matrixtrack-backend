@@ -91,6 +91,14 @@ for the same identity. A rejected request without an account does not reserve
 the identity. Approval excludes its own permanent request ID and rechecks old
 pending requests before changing status or generating credentials.
 
+A professional registration request also carries `uan` (12 digits) or
+`no_uan=true`. A UAN in another pending or approved professional request returns
+409 with `errors.uan`, and regular employee registration checks the same
+requests. A rejected request releases its UAN. A UAN held by a regular employee
+does not block a professional request, because that person may be moving to self
+attendance. App versions without the field can still register, and their UAN
+stays empty.
+
 Mobile comparison accepts equivalent Indian country-code formatting; employee
 code comparison ignores case and whitespace; email comparison ignores case and
 outer whitespace. These are comparison rules, not bulk rewrites of saved data.

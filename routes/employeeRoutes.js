@@ -27,10 +27,12 @@ const { attachCityScope, requireCityScope, buildCityFilterClause } = require("..
 const { attachKothiScope, buildKothiFilterClause } = require("../middleware/kothiScope");
 const { authorize } = require('../middleware/permissionMiddleware');
 const bulkImport = require('../controllers/employeeBulkImportController');
+const { saveEmployeeUan } = require('../controllers/employeeUanController');
 const {standaloneSelfAttendance}=require('../utils/employeeMasterDirectory');
 const importAccess = [authenticate, authorize('employees','write'), attachCityScope, attachKothiScope];
 router.get('/import/options', ...importAccess, bulkImport.getOptions);
 router.post('/import', ...importAccess, bulkImport.importEmployees);
+router.put('/:id(\\d+)/uan', ...importAccess, saveEmployeeUan);
 
 const resolveFaceImageUrl = (faceEmbedding, empId) => {
   if (!faceEmbedding) {
@@ -107,6 +109,7 @@ router.get(
         ds.designation_name AS designation,
         e.face_embedding,
         e.aadhar_no,
+        e.uan,
         e.aadhar_url,
         COALESCE(e.self_attendance_enabled, false) AS self_attendance_enabled,
         (
@@ -123,10 +126,9 @@ router.get(
       ${cityFilter.clause} ${kothiFilter.clause};`,
         kothiFilter.params
       );
-      const rows=result.rows.map(formatEmployeeRow);
       // Opt-in keeps numeric IDs and response behavior unchanged for other clients.
-      if(req.query.include_self_attendance==='true') rows.push(...await standaloneSelfAttendance(pool,scope,kothiScope,result.rows));
-      res.json(rows);
+      const standalone=req.query.include_self_attendance==='true' ? await standaloneSelfAttendance(pool,scope,kothiScope,result.rows) : [];
+      res.json([...result.rows.map(formatEmployeeRow),...standalone]);
     } catch (error) {
       console.error("Error fetching employees:", error);
       res.status(500).json({ error: "Database error" });

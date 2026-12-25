@@ -170,6 +170,23 @@ async function main() {
     await db.query('UPDATE self_attendance_records_blocks SET is_blocked=FALSE WHERE self_attendance_id=$1',[id(10)]);
     const restored=await request(1,{month:'2026-10',view:'employees'});
     assert.equal(restored.body.data[0].employee_id,id(10));assert.equal(restored.body.data[0].is_attendance_blocked,false);
+    // Search-as-you-type: names only, from the same people the report would list.
+    await db.exec(`INSERT INTO employee(emp_id,name,emp_code,ward_id,phone) VALUES(101,'Meera Test','K1',1,'9000000001'),(102,'Sameer Test','K2',1,NULL),(103,'Meera Outside','K4',2,NULL);
+      INSERT INTO self_attendance_employees VALUES('${id(13)}','Anil Mehta','K3',1,1,1,1,TRUE)`);
+    const suggest=(query,actor=1)=>request(actor,{month:'2026-10',view:'suggestions',...query});
+    const names=async query=>(await suggest(query)).body.data.map(r=>r.full_name);
+    assert.deepEqual(await names({search:'ME'}),['Meera Test','Anil Mehta','Sameer Test'],'First names that start with the letters, then later words, then the rest');
+    assert.deepEqual(await names({search:'me',employeeType:'regular'}),['Meera Test','Sameer Test']);
+    assert.deepEqual(await names({search:'me',employeeType:'self_attendance'}),['Anil Mehta']);
+    assert.deepEqual(await names({search:'k3'}),['Anil Mehta'],'Employee codes match too');
+    assert.deepEqual(await names({search:'nobody'}),[]);
+    assert.equal((await names({search:'worker'})).length,8);
+    const [meera]=(await suggest({search:'meera'})).body.data;
+    assert.deepEqual({...meera},{employee_kind:'regular',employee_id:'101',full_name:'Meera Test',emp_code:'K1',site_name:'Assigned'},'No phone, photo or face data');
+    const chosen=await request(1,{month:'2026-10',view:'employees',search:`${meera.full_name} ${meera.emp_code}`});
+    assert.deepEqual(chosen.body.data.map(r=>r.employee_id),['101'],'Searching a suggestion finds exactly that employee');
+    assert.equal((await suggest({search:'me',site:'2'})).code,403);
+    assert.equal((await suggest({search:'me'},4)).code,403);
     // Photos: one employee and month at a time, only inside the viewer's assigned sites.
     await db.exec(`ALTER TABLE self_attendance_records ADD COLUMN punch_in_photo_url TEXT,ADD COLUMN punch_out_photo_url TEXT,ADD COLUMN transfer_original JSONB;
       UPDATE self_attendance_records SET punch_in_photo_url='self/in.jpg',punch_out_photo_url='self/out.jpg' WHERE date='2026-10-15';

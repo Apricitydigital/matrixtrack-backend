@@ -41,7 +41,7 @@ async function harness(t) {
     '../config/awsConfig': {}, '../utils/faceImage': { buildPublicFaceUrl: () => null },
     '../utils/backblaze': { isBackblazeUrl: () => false }, '../middleware/authMiddleware': noop,
     '../middleware/cityScope': { requireCityScope: () => noop }, '../middleware/kothiScope': {},
-    '../middleware/permissionMiddleware': { authorize: () => noop }, '../controllers/employeeBulkImportController': {},
+    '../middleware/permissionMiddleware': { authorize: () => noop }, '../controllers/employeeBulkImportController': {}, '../controllers/employeeUanController': {},
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../routes/employeeRoutes.js'), 'utf8'), {
     require: key => Object.hasOwn(dependencies, key) ? dependencies[key] : require(key),

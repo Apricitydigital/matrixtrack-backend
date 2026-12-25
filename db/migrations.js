@@ -107,7 +107,9 @@ async function runMigrations() {
     // ── emp_code columns ────────────────────────────────────────────────────
     await client.query(`
       ALTER TABLE self_punch_requests
-        ADD COLUMN IF NOT EXISTS emp_code VARCHAR(50)
+        ADD COLUMN IF NOT EXISTS emp_code VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS uan TEXT CHECK (uan ~ '^[0-9]{12}$'),
+        ADD COLUMN IF NOT EXISTS no_uan BOOLEAN NOT NULL DEFAULT FALSE
     `);
     await client.query(`
       ALTER TABLE self_attendance_employees
