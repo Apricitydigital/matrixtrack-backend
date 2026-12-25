@@ -821,6 +821,22 @@ async function validatePunchSession(empId, attendanceDate, punchType) {
     }
   }
 
+  // A manual register mark has no punches, so the database rejects a punch-in on that row.
+  if (punchType === PUNCH_TYPES.IN) {
+    const marked = await pool.query(
+      `SELECT 1 FROM attendance WHERE emp_id = $1 AND date = $2::date
+        AND to_jsonb(attendance)->>'register_status' IS NOT NULL`,
+      [empId, attendanceDate]
+    );
+    if (marked.rows.length) {
+      return {
+        status: 409,
+        error: "Attendance is already marked for this date.",
+        code: "ALREADY_MARKED",
+      };
+    }
+  }
+
   // Enforce punch-in before punch-out (with support for night-shift carry-forward)
   if (punchType === PUNCH_TYPES.OUT) {
     const hasPunchStart = await fetchCompatiblePunchedInAttendance(
@@ -3845,7 +3861,8 @@ router.post("/mark-leave", authenticate, async (req, res) => {
     }
 
     const existing = await pool.query(
-      `SELECT attendance_id, punch_in_time, punch_out_time, leave_type
+      `SELECT attendance_id, punch_in_time, punch_out_time, leave_type,
+              to_jsonb(attendance)->>'register_status' AS register_status
        FROM attendance WHERE emp_id = $1 AND date = $2 LIMIT 1`,
       [empId, targetDate]
     );
@@ -3853,6 +3870,9 @@ router.post("/mark-leave", authenticate, async (req, res) => {
     const row = existing.rows[0];
     if (row?.punch_in_time) {
       return res.status(409).json({ error: "Attendance already punched for this date." });
+    }
+    if (row?.register_status) {
+      return res.status(409).json({ error: "Attendance is already marked for this date." });
     }
     if (row?.leave_type) {
       return res.status(200).json({ success: true, attendance_id: row.attendance_id, leave_type: row.leave_type });
