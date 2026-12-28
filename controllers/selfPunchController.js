@@ -7,7 +7,7 @@ const { uploadToS3, deleteFromS3 } = require('../utils/s3SelfPunch');
 const socketio = require('../utils/socket');
 const { trackCityTraffic, getIstDateKey } = require('../utils/cityTrafficCost');
 const { logUserConsent } = require('./consentController');
-const { findSelfAttendanceIdentityConflict } = require('../utils/selfAttendanceIdentity');
+const { findSelfAttendanceIdentityConflict, uanRequestSql } = require('../utils/selfAttendanceIdentity');
 const { resolveSelfAttendanceLocation } = require('../utils/selfAttendanceLocation');
 
 // Multer memory storage to hold files before uploading to S3
@@ -270,9 +270,7 @@ const submitRequest = async (req, res) => {
         : 'A self_attendance request already exists for this mobile, email, employee code or Aadhaar. Check the existing request instead of registering again.' });
     }
 
-    if (uan && (await client.query(
-      "SELECT 1 FROM self_punch_requests WHERE uan = $1 AND status IN ('pending', 'approved') LIMIT 1", [uan]
-    )).rows.length) {
+    if (uan && (await client.query(`${uanRequestSql} LIMIT 1`, [uan])).rows.length) {
       await client.query('ROLLBACK');
       return res.status(409).json({ success: false, errors: { uan: 'This UAN is already used in another request.' } });
     }

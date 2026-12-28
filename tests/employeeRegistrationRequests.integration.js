@@ -10,10 +10,10 @@ async function fixture(run){const db=new PGlite();try{
  CREATE TABLE wards(ward_id INT PRIMARY KEY,ward_name TEXT,zone_id INT,sector_id INT);INSERT INTO wards VALUES(10,'Site A',1,NULL),(20,'Site B',2,NULL);
  CREATE TABLE department(department_id INT PRIMARY KEY,department_name TEXT);INSERT INTO department VALUES(1,'Operations'),(2,'Other');
  CREATE TABLE designation(designation_id INT PRIMARY KEY,department_id INT,designation_name TEXT);INSERT INTO designation VALUES(1,1,'Project Head / Site Head'),(2,1,'Worker'),(3,1,'HO Coordinator');
- CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,emp_code TEXT,mobile TEXT,is_active BOOLEAN DEFAULT TRUE);
+ CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,emp_code TEXT,mobile TEXT,is_active BOOLEAN DEFAULT TRUE,request_id UUID);
  CREATE TABLE self_attendance_designation_assignments(self_attendance_id UUID,designation_id INT);
  CREATE TABLE self_attendance_site_access(self_attendance_id UUID,kothi_id INT);
- CREATE TABLE self_punch_requests(emp_code TEXT,mobile TEXT,status TEXT,uan TEXT);
+ CREATE TABLE self_punch_requests(emp_code TEXT,mobile TEXT,status TEXT,uan TEXT,id UUID);
  CREATE TABLE permissions(id SERIAL PRIMARY KEY,module TEXT,action TEXT);
  CREATE TABLE employee(emp_id SERIAL PRIMARY KEY,name TEXT,emp_code TEXT UNIQUE,aadhar_no TEXT,phone TEXT,no_personal_phone BOOLEAN,ward_id INT,designation_id INT,aadhar_url TEXT,face_embedding TEXT,self_attendance_enabled BOOLEAN DEFAULT FALSE);
  `);
@@ -70,7 +70,7 @@ test('UAN is unique across pending and approved identities including late confli
 }));
 test('a professional request reserves its UAN until it is rejected',()=>fixture(async({db,submit})=>{
  const uan='001122334455';
- await db.query("INSERT INTO self_punch_requests(emp_code,status,uan) VALUES('PRO','approved',$1)",[uan]);
+ await db.query("INSERT INTO self_punch_requests(emp_code,status,uan,id) VALUES('PRO','approved',$1,$2)",[uan,id(1)]);
  await assert.rejects(submit(1,id(1),{uan}),e=>e.status===409&&/^UAN/.test(e.message));
  await db.query("UPDATE self_punch_requests SET status='rejected'");
  assert.equal((await submit(1,id(1),{uan})).uan,uan);

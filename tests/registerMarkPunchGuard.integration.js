@@ -7,7 +7,7 @@ test('a manual mark blocks a later punch-in or leave with a clear message',async
  try{
   await db.exec(`CREATE TABLE employee(emp_id INT PRIMARY KEY,ward_id INT);INSERT INTO employee VALUES(1,10),(2,10);
    CREATE TABLE attendance(attendance_id SERIAL PRIMARY KEY,emp_id INT,date DATE,ward_id INT,register_status TEXT,leave_type TEXT,leave_marked_by INT,leave_marked_at TIMESTAMPTZ,
-    punch_in_time TIMESTAMP,punch_out_time TIMESTAMP,mid_shift_punch_in_time TIMESTAMPTZ,latitude_in TEXT,longitude_in TEXT,in_address TEXT,punch_in_image TEXT,punched_in_by INT,UNIQUE(emp_id,date),
+    punch_in_time TIMESTAMP,punch_out_time TIMESTAMP,mid_shift_punch_in_time TIMESTAMPTZ,latitude_in TEXT,longitude_in TEXT,in_address TEXT,punch_in_image TEXT,punched_in_by INT,updated_at TIMESTAMPTZ,UNIQUE(emp_id,date),
     CONSTRAINT attendance_register_evidence CHECK(register_status IS NULL OR (punch_in_time IS NULL AND leave_type IS NULL)));
    INSERT INTO attendance(emp_id,date,ward_id,register_status) VALUES(1,'2026-12-25',10,'half-day'),(2,'2026-12-25',10,NULL);`);
   stub('config/db',{query:(sql,params)=>db.query(sql,params).then(r=>({...r,rowCount:r.rows.length||r.affectedRows||0}))});
@@ -25,5 +25,9 @@ test('a manual mark blocks a later punch-in or leave with a clear message',async
   assert.deepEqual((await db.query('SELECT register_status,punch_in_time,leave_type FROM attendance WHERE emp_id=1')).rows[0],{register_status:'half-day',punch_in_time:null,leave_type:null});
   assert.equal((await punch(2)).status,200);
   assert.ok((await db.query('SELECT punch_in_time FROM attendance WHERE emp_id=2')).rows[0].punch_in_time);
+  // The partner API edits the row directly, so it relies on the database rule.
+  const edited=await new Promise(resolve=>{const res={code:200,status(code){this.code=code;return this;},json(body){resolve({status:this.code,body});}};
+   require('../controllers/externalApiController').editAttendance({params:{attendanceId:'1'},body:{leave_type:'CASUAL'},apiKey:{}},res);});
+  assert.equal(edited.status,409,JSON.stringify(edited.body));assert.equal(edited.body.error.code,'ALREADY_MARKED');
  }finally{await db.close();}
 });

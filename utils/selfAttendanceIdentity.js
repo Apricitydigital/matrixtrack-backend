@@ -75,6 +75,10 @@ async function findSelfAttendanceIdentityConflict(client, { mobile, email, empCo
   return null;
 }
 
+// $1 is the UAN. Merged or removed accounts leave an approved request that no list shows, so it must not hold a UAN.
+const uanRequestSql = `SELECT 1 FROM self_punch_requests r WHERE r.uan=$1 AND (r.status='pending' OR (r.status='approved'
+  AND EXISTS (SELECT 1 FROM self_attendance_employees p WHERE COALESCE(p.request_id,p.id)=r.id)))`;
+
 async function hasAadhaarRequestAtWard(client, aadhaar, wardId) {
   // Encryption uses a random IV: ciphertext equality cannot detect duplicates.
   const { rows } = await client.query(`SELECT aadhar_number FROM self_punch_requests
@@ -86,4 +90,4 @@ async function hasAadhaarRequestAtWard(client, aadhaar, wardId) {
 }
 
 module.exports = { findSelfAttendanceIdentityConflict, findSelfAttendanceAadhaarConflict, readSelfAttendanceAadhaar,
-  normalizeSelfAttendanceIdentifier, selfAttendanceIdentifierSql, hasAadhaarRequestAtWard };
+  normalizeSelfAttendanceIdentifier, selfAttendanceIdentifierSql, uanRequestSql, hasAadhaarRequestAtWard };

@@ -66,7 +66,7 @@ async function main(){
   try{
     await db.exec(`CREATE TABLE wards(ward_id INT PRIMARY KEY,sector_id INT);
       INSERT INTO wards VALUES(1,1),(2,2);
-      CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,mobile TEXT,email TEXT,emp_code TEXT,aadhar_number TEXT,is_active BOOLEAN);
+      CREATE TABLE self_attendance_employees(id UUID PRIMARY KEY,full_name TEXT,mobile TEXT,email TEXT,emp_code TEXT,aadhar_number TEXT,is_active BOOLEAN,request_id UUID);
       CREATE TABLE self_punch_requests(id UUID PRIMARY KEY,full_name TEXT,mobile TEXT,email TEXT,emp_code TEXT,aadhar_number TEXT,status TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,aadhar_doc_url TEXT,selfie_url TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),uan TEXT,no_uan BOOLEAN NOT NULL DEFAULT FALSE);
       CREATE TABLE employee(emp_id SERIAL PRIMARY KEY,emp_code TEXT,name TEXT,phone TEXT,designation_id INT);
       CREATE TABLE self_punch_request_logs(request_id UUID,action TEXT,performed_by_type TEXT,performed_by_id INT,note TEXT);

@@ -36,7 +36,8 @@ async function fixture(run){
    CREATE TABLE self_punch_requests(id UUID PRIMARY KEY,status TEXT,full_name TEXT,emp_code TEXT,city_id INT,uan TEXT CHECK (uan ~ '^[0-9]{12}$'),no_uan BOOLEAN NOT NULL DEFAULT FALSE,updated_at TIMESTAMPTZ DEFAULT '2026-12-01');
    INSERT INTO self_punch_requests VALUES('${id(4)}','approved','Meera Test','P4',1,NULL,FALSE),('${id(5)}','approved','Shares The Code','P4',1,NULL,FALSE),
     ('${id(6)}','approved','Asha Test','P6',1,NULL,TRUE),('${id(7)}','approved','Other City Pro','P7',2,NULL,FALSE),
-    ('${id(8)}','pending','New Request','P8',1,'100000000008',FALSE),('${id(9)}','rejected','Refused Request','P9',1,'100000000009',FALSE);
+    ('${id(8)}','pending','New Request','P8',1,'100000000008',FALSE),('${id(9)}','rejected','Refused Request','P9',1,'100000000009',FALSE),
+    ('${id(11)}','approved','Merged Away','P11',1,'100000000011',FALSE),('${id(12)}','approved','Merged Away Too','P12',1,'100000000012',FALSE);
    INSERT INTO self_attendance_employees VALUES('${id(4)}','${id(4)}','Meera Test','P4','9000000004',10,1,1,TRUE),
     ('${id(5)}','${id(5)}','Shares The Code','P4','9000000005',10,1,1,TRUE),('${id(6)}','${id(6)}','Asha Test','P6','9000000006',10,1,1,TRUE),
     ('${id(7)}','${id(7)}','Other City Pro','P7','9000000007',20,2,2,TRUE);
@@ -97,6 +98,8 @@ test('an incomplete UAN, or one that belongs to someone else, is refused with a 
  assert.deepEqual(await uans(),before);
  // A refused request releases its UAN. A regular employee may be moving to self attendance.
  assert.equal((await employee(ADMIN,1,'100000000009')).status,200);assert.equal((await professional(ADMIN,6,'100000000002')).status,200);
+ // A merged or removed account leaves an approved request that no list shows, so it cannot hold a UAN.
+ assert.equal((await employee(ADMIN,1,'100000000011')).status,200);assert.equal((await professional(ADMIN,6,'100000000012')).status,200);
  assert.equal((await employee(ADMIN,99,'100020003000')).status,404);assert.equal((await professional(ADMIN,99,'100020003000')).status,404);
 }));
 

@@ -2,6 +2,7 @@ const pool = require('../config/db');
 const { getPermissionCityFilter } = require('../middleware/permissionMiddleware');
 const { standaloneSelfAttendance, samePerson } = require('../utils/employeeMasterDirectory');
 const { fail, uuid } = require('../utils/employeeRegistrationRequests');
+const { uanRequestSql } = require('../utils/selfAttendanceIdentity');
 
 const TAKEN = 'This UAN already belongs to another employee or request.';
 
@@ -47,7 +48,7 @@ const saveEmployeeUan = save(async (client, req, uan) => {
     .filter((row) => row.request_id && samePerson(employee, row));
   if (uan && (await client.query(`SELECT 1 FROM employee WHERE uan=$1 AND emp_id<>$2
     UNION ALL SELECT 1 FROM employee_registration_requests WHERE uan=$1 AND status='pending'
-    UNION ALL SELECT 1 FROM self_punch_requests WHERE uan=$1 AND status IN ('pending','approved') AND id::text<>ALL($3::text[])
+    UNION ALL ${uanRequestSql} AND r.id::text<>ALL($3::text[])
     LIMIT 1`, [uan, employee.emp_id, linked.map((row) => row.request_id)])).rows.length) fail(TAKEN, 409);
   await client.query('UPDATE employee SET uan=$1 WHERE emp_id=$2', [uan, employee.emp_id]);
   for (const row of linked) await updateRequest(client, row.request_id, row.uan, uan, req.user.user_id);
@@ -62,8 +63,7 @@ const saveSelfAttendanceUan = save(async (client, req, uan) => {
   const cityIds = getPermissionCityFilter(req, 'field-access-requests', 'write');
   if (cityIds !== null && !cityIds.includes(Number(request.city_id))) fail('This employee is outside your city access.', 403);
   // As on the request form, a regular employee may have the same UAN: they can be moving to Self Attendance.
-  if (uan && (await client.query(`SELECT 1 FROM self_punch_requests
-    WHERE uan=$1 AND id<>$2 AND status IN ('pending','approved') LIMIT 1`, [uan, request.id])).rows.length) fail(TAKEN, 409);
+  if (uan && (await client.query(`${uanRequestSql} AND r.id<>$2 LIMIT 1`, [uan, request.id])).rows.length) fail(TAKEN, 409);
   await updateRequest(client, request.id, request.uan, uan, req.user.user_id);
   return request;
 });

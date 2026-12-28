@@ -203,6 +203,10 @@ const editAttendance = async (req, res) => {
     if (rows.length === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Attendance record not found." } });
     res.json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
+    // A day marked by a Project Head has no punches or leave, so the database refuses them.
+    if (error.constraint === "attendance_register_evidence") {
+      return res.status(409).json({ success: false, error: { code: "ALREADY_MARKED", message: "Attendance is already marked for this date." } });
+    }
     console.error("[ExternalAPI] editAttendance error:", error.message);
     res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Internal server error." } });
   }

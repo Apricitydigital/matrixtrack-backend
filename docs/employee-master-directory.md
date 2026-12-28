@@ -13,6 +13,6 @@ A UAN can be added, corrected or (sent blank) removed with `{ "uan": "..." }`:
 - Regular employees: `PUT /api/employees/:id/uan`, with `employees` write permission, within the caller's cities and sites. If the same person also has a Self Attendance account, matched as above, both records are updated together.
 - Self Attendance accounts: `PUT /api/supervisor/self-punch/requests/:requestId/uan`, for administrators with `field-access-requests` write permission, within their cities. The change is listed in the request's activity log.
 
-A UAN held by another employee or by another pending or approved request returns 409. As on the request form, a Self Attendance account may use a UAN held by a regular employee. The general activity log records who changed whose UAN, without the number.
+A UAN held by another employee or by another pending or approved request returns 409. An approved request whose account was merged or removed does not hold its UAN. As on the request form, a Self Attendance account may use a UAN held by a regular employee. The general activity log records who changed whose UAN, without the number.
 
 Deploy backend and frontend for the opt-in directory behavior and UAN editing, backend first. No migration or mobile release is required.

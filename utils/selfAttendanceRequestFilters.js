@@ -59,6 +59,10 @@ async function buildScopedSelfAttendanceRequestFilters(query, params, { client, 
   if ((await client.query("SELECT to_regclass('workforce_cross_attendance_aliases') IS NOT NULL AS available")).rows[0]?.available) {
     sql += " AND NOT EXISTS (SELECT 1 FROM workforce_cross_attendance_aliases moved WHERE moved.employee_kind = 'self_attendance' AND moved.source_id = spr.id::text)";
   }
+  // Approved requests without an employee profile (e.g. removed/orphaned rows) cannot be updated or used for attendance, so hide them from approved listings and exports.
+  if ((await client.query("SELECT to_regclass('self_attendance_employees') IS NOT NULL AS available")).rows[0]?.available) {
+    sql += " AND (spr.status <> 'approved' OR EXISTS (SELECT 1 FROM self_attendance_employees pe WHERE pe.id = spr.id))";
+  }
   if (!String(query.aadhar_number || '').trim()) return sql;
   const aadhaar = String(query.aadhar_number).replace(/[\s-]/g, '');
   if (!/^\d{12}$/.test(aadhaar)) return sql + ' AND FALSE';
