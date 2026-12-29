@@ -7,6 +7,7 @@ const { rekognition, DetectFacesCommand, CompareFacesCommand } = require('../con
 const { getSignedS3Url, uploadToS3 } = require('../utils/s3SelfPunch');
 const { ensureSelfAttendanceLeaveSchema } = require('../utils/selfAttendanceLeaveSchema');
 const { sendTrackedRekognition, trackSuccessfulAttendanceEvent } = require('../utils/cityTrafficCost');
+const { logAttendance } = require('../utils/attendanceLogger');
 const { validateSelfAttendanceGeofenceAccess } = require('./selfAttendanceGeofenceController');
 const { logUserConsent } = require('./consentController');
 const { reviewedHistorySql, attendanceSourceIds } = require('../utils/selfAttendanceRecordsIdentity');
@@ -594,7 +595,7 @@ const punchIn = async (req, res) => {
       )
       VALUES ($1, $2, CASE WHEN $10='accepted' THEN $9::timestamptz ELSE NULL END, $3, $4, $5, $6, $7, $8,
         CASE WHEN $10='accepted' THEN NULL ELSE $9::timestamptz END, $10, $11${recordSite?', $12':''})
-      RETURNING punch_in
+      RETURNING id, punch_in
     `;
 
     const { rows } = await client.query(insertQuery, [
@@ -615,6 +616,8 @@ const punchIn = async (req, res) => {
     if (['pending_pm','pending_hod'].includes(approvalStatus)) await notifyStage(client, self_attendance_id, today, approvalStatus);
 
     await client.query('COMMIT');
+
+    logAttendance(cutoff.is_late ? 'Late punch-in request' : 'Punch in', { kind: 'self', recordId: rows[0].id, by: { selfId: self_attendance_id } });
 
     // Log Self Attendance Self Biometric Consent (DPDP Act Compliance)
     await logUserConsent({
@@ -825,6 +828,7 @@ const punchOut = async (req, res) => {
       });
     }
 
+    logAttendance('Punch out', { kind: 'self', recordId: activeShift.id, by: { selfId: self_attendance_id } });
     logger.info(`[Attendance] SelfAttendance ${self_attendance_id} punched out successfully.`);
 
     trackSuccessfulAttendanceEvent({

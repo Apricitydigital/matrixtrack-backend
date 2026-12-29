@@ -78,6 +78,7 @@ router.use('/admin/self-attendance-punch-settings', require('./selfAttendancePun
 router.use('/admin/self-attendance-punch-times', require('./selfAttendancePunchBulkRoutes'));
 router.use("/admin/self-attendance-weekly-off", require('./selfAttendanceWeeklyOffRoutes').admin);
 router.use('/admin/week-offs', require('./weekOffRoutes'));
+router.use('/admin/attendance-logs', require('./attendanceLogRoutes'));
 router.use("/self-attendance", selfAttendanceRoutes);
 
 // Mount reports before the main adminRoutes to bypass strict requireAdmin middleware

@@ -37,16 +37,16 @@ async function fixture(run){
   const review=(r,actor,decision='approve',note='')=>tx(()=>api.reviewPermission(db,actor,r.id,{decision,note}));
   const approve=async(emp=1,days=30)=>{let r=await request(emp,days);r=await review(r,id(2));return review(r,id(3));};
   const mark=(emp=1,status='present',actor=id(1),date)=>tx(()=>api.markAttendance(db,actor,{emp_id:emp,status,date}));
-  const routes={exports:{}};
+  const routes={exports:{}},logged=[];
   const pool={query:db.query.bind(db),connect:async()=>({query:db.query.bind(db),release(){}})};
-  const deps={'express':require('express'),'../config/db':pool,'../middleware/selfAttendanceAuth':(req,res,next)=>req.self_attendance?next():res.status(401).json({message:'Sign in'}),'../utils/selfAttendancePunchCutoff':caps.exports,'../utils/registerAttendance':api,'../utils/employeeAttendanceMode':require('../utils/employeeAttendanceMode')};
+  const deps={'express':require('express'),'../config/db':pool,'../middleware/selfAttendanceAuth':(req,res,next)=>req.self_attendance?next():res.status(401).json({message:'Sign in'}),'../utils/selfAttendancePunchCutoff':caps.exports,'../utils/registerAttendance':api,'../utils/employeeAttendanceMode':require('../utils/employeeAttendanceMode'),'../utils/attendanceLogger':{logAttendance:(...entry)=>logged.push(entry)}};
   vm.runInNewContext(fs.readFileSync('routes/registerAttendanceRoutes.js','utf8'),{module:routes,console,require:name=>deps[name]});
   const call=(method,url,actor=id(1),body={})=>new Promise((resolve,reject)=>{
    const req={method,url,query:{},body,headers:{},self_attendance:actor?{self_attendance_id:actor}:null};
    const res={statusCode:200,status(code){this.statusCode=code;return this;},json(data){resolve({code:this.statusCode,...data});return this;}};
    routes.exports.handle(req,res,error=>error?reject(error):resolve({code:404}));
   });
-  await run({db,api,tx,request,review,approve,mark,call});
+  await run({db,api,tx,request,review,approve,mark,call,logged});
  }finally{await db.close();}
 }
 test('normal employee registration without a phone, HO then HOD approval, marking and report provenance',()=>fixture(async({db,api,request,review,mark})=>{
@@ -70,6 +70,13 @@ test('only assigned Project Head requests and marks; approval cannot be self-rev
  await review(r,id(3));await assert.rejects(review(r,id(3)),/already been reviewed/);
  await assert.rejects(mark(1,'present',id(5)),/No active/);await assert.rejects(mark(1,'present',id(4)),/outside/);
  await db.query('DELETE FROM self_attendance_site_access WHERE self_attendance_id=$1',[id(1)]);await assert.rejects(mark(),/outside/);
+}));
+test('each marking is logged with who marked it; refused marking is not',()=>fixture(async({db,approve,call,logged})=>{
+ await approve();
+ assert.equal((await call('POST','/mark',id(1),{emp_id:1,status:'present'})).code,201);
+ assert.equal((await call('POST','/mark',id(1),{emp_id:1,status:'present'})).code,409);
+ const {attendance_id}=(await db.query('SELECT attendance_id FROM attendance WHERE emp_id=1')).rows[0];
+ assert.deepEqual(JSON.parse(JSON.stringify(logged)),[['Marked present',{recordId:attendance_id,by:{selfId:id(1)}}]]);
 }));
 test('duration limits, rejected requests, expiry, and backdating are enforced by database time',()=>fixture(async({db,api,request,review,approve,mark})=>{
  for(const days of [0,31,1.5,'1',null])await assert.rejects(request(1,days),/1–30/);

@@ -2,6 +2,7 @@ const router=require('express').Router(),pool=require('../config/db'),multer=req
 const auth=require('../middleware/selfAttendanceAuth');
 const {capabilities}=require('../utils/selfAttendancePunchCutoff');
 const service=require('../utils/supervisorAttendance'),faces=require('../utils/supervisorFaceIndex');
+const {logAttendance}=require('../utils/attendanceLogger');
 const safePerson=({face_id,version,photo_key,source_ref,face_embedding,...safe})=>safe;
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:8*1024*1024,files:1,fields:12}}).single('image');
 const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){if(!e.status)console.error('[SupervisorAttendance]',e.message);res.status(e.status||503).json({success:false,...(e.code==='FACE_ALREADY_ASSIGNED'?{code:e.code}:{}),message:e.status?e.message:'Could not confirm the operation. Refresh or retry the same capture.'});}};
@@ -23,6 +24,11 @@ router.get('/employees/:id/photo',wrap(async(req,res)=>{
 }));
 router.post('/enroll',upload,wrap(async(req,res)=>res.json({success:true,data:await service.enroll(pool,req.self_attendance.self_attendance_id,req.body,req.file)})));
 router.post('/prepare',wrap(async(req,res)=>res.json({success:true,data:safePerson(await service.prepareFace(pool,req.self_attendance.self_attendance_id,req.body))})));
-router.post('/punch',upload,wrap(async(req,res)=>res.json({success:true,...await service.punch(pool,req.self_attendance.self_attendance_id,req.body,req.file)})));
+router.post('/punch',upload,wrap(async(req,res)=>{
+ const actor=req.self_attendance.self_attendance_id,result=await service.punch(pool,actor,req.body,req.file);
+ if(!result.replayed)for(const row of result.results.filter(r=>r.status==='marked'))
+  logAttendance(row.punch_type==='in'?'Punch in':'Punch out',{recordId:row.attendance_id,by:{selfId:actor}});
+ res.json({success:true,...result});
+}));
 router.use((error,req,res,next)=>res.status(error.code==='LIMIT_FILE_SIZE'?413:400).json({success:false,message:error.code==='LIMIT_FILE_SIZE'?'Photo must be under 8 MB.':'Photo upload could not be read.'}));
 module.exports=router;

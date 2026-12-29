@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const auth = require('../middleware/selfAttendanceAuth');
 const { ensureSelfAttendanceLeaveSchema } = require('../utils/selfAttendanceLeaveSchema');
 const { ensurePunchCutoffSchema, capabilities, nextDecision, notifyStage } = require('../utils/selfAttendancePunchCutoff');
+const { logAttendance } = require('../utils/attendanceLogger');
 const wrap = handler => async (req,res) => { try { await handler(req,res); } catch(e) {
   if (!e.status) console.error('[PunchCutoff]',e);
   res.status(e.status || 500).json({success:false,message:e.status ? e.message : 'Unable to process punch-in request.'});
@@ -116,7 +117,10 @@ router.post('/requests/:employee/:date',wrap(async(req,res)=>{
     const action=(row.punch_approval_status==='pending_hod' ? 'hod_' : row.punch_approval_status==='pending_pm' ? 'pm_' : 'ho_')+req.body.decision;
     await client.query(`INSERT INTO self_attendance_punch_activity(self_attendance_id,attendance_date,actor_id,action,note) VALUES($1,$2,$3,$4,$5)`,[row.self_attendance_id,req.params.date,id(req),action,note]);
     if(status==='pending_ho') await notifyStage(client,row.self_attendance_id,req.params.date,status);
-    return {status};
-  },true);res.json({success:true,...result});
+    return {status,recordId:row.id};
+  },true);
+  const {recordId,...reply}=result;
+  logAttendance(`Late punch-in ${req.body.decision==='allow' ? 'allowed' : 'rejected'}`,{kind:'self',recordId,by:{selfId:id(req)}});
+  res.json({success:true,...reply});
 }));
 module.exports=router;

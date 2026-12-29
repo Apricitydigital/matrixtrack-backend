@@ -123,7 +123,7 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
     '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
     '../utils/logger':{error:(label,e)=>console.error(label,e),info(){},warn(){}},
     '../utils/faceService':{verifyFaceMatch:async()=>{faceCalls++;throw Error('Duplicate must stop before face work');}},
-    '../config/awsConfig':{},'../utils/s3SelfPunch':{},'../utils/cityTrafficCost':{},
+    '../config/awsConfig':{},'../utils/s3SelfPunch':{},'../utils/cityTrafficCost':{},'../utils/attendanceLogger':{},
     './selfAttendanceGeofenceController':{validateSelfAttendanceGeofenceAccess:async()=>{throw Error('Duplicate must stop before geo work');}},
     './consentController':{},
   });
@@ -197,7 +197,7 @@ module.exports = async function verifyAttendanceIdentity(client, reportDependenc
     '../utils/selfAttendancePunchCutoff':{ensurePunchCutoffSchema:async()=>{},loadPunchApprovals:async()=>new Map(),approvalProgress:()=>null},
     '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
     '../utils/logger':{error:console.error},'../utils/faceService':{},'../config/awsConfig':{},
-    '../utils/s3SelfPunch':{},'../utils/cityTrafficCost':{},'./selfAttendanceGeofenceController':{},'./consentController':{},
+    '../utils/s3SelfPunch':{},'../utils/cityTrafficCost':{},'../utils/attendanceLogger':{},'./selfAttendanceGeofenceController':{},'./consentController':{},
   });
   const beforeBlock=(await client.query('SELECT * FROM self_attendance_records ORDER BY id')).rows;
   await client.query(`INSERT INTO self_attendance_records_blocks(self_attendance_id,is_blocked,reason,updated_at)

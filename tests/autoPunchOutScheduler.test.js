@@ -4,7 +4,7 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const {PGlite}=require('@electric-sql/pglite');
 
 test('midnight uses nine hours; 07:00 closes only previous dates in both tables, independently of DB timezone',async()=>{
- const db=new PGlite();let instant='2026-12-01T18:30:00.000Z',queries=0;
+ const db=new PGlite();let instant='2026-12-01T18:30:00.000Z',queries=0;const logged=[];
  class Clock extends Date { constructor(...args){super(...(args.length?args:[instant]));} }
  try{
   await db.exec(`SET TIME ZONE 'America/Los_Angeles';
@@ -23,7 +23,7 @@ test('midnight uses nine hours; 07:00 closes only previous dates in both tables,
    INSERT INTO self_attendance_records SELECT attendance_id,date,punch_in_time AT TIME ZONE 'Asia/Kolkata',punch_out_time AT TIME ZONE 'Asia/Kolkata',FALSE,out_address FROM attendance;`);
   const pool={connect:async()=>({query:(sql,params)=>{queries++;return db.query(sql,params);},release(){}})};
   const module={exports:{}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../utils/autoPunchOutScheduler.js'),'utf8'),{module,require:()=>pool,process:{env:{AUTO_PUNCHOUT_HOURS:'8'}},console:{log(){},error(){}},Date:Clock});
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../utils/autoPunchOutScheduler.js'),'utf8'),{module,require:name=>name==='./attendanceLogger'?{logAttendance:async(action,entry)=>{assert.equal(action,'Automatic punch-out');assert.equal(entry.by.name,'System');logged.push(entry.kind+entry.recordId);}}:pool,process:{env:{AUTO_PUNCHOUT_HOURS:'8'}},console:{log(){},error(){}},Date:Clock});
   const run=module.exports.runAutoPunchOut;
   const midnight=await run({mode:'midnight'});assert.equal(midnight.error,undefined);assert.equal(midnight.regularProcessed,2);assert.equal(midnight.selfAttendanceProcessed,2);assert.equal(queries,2,'two batch statements, no employee-by-employee reads');
   for(const [table,id,out] of [['attendance','attendance_id','punch_out_time'],['self_attendance_records','id','punch_out']]){
@@ -32,9 +32,10 @@ test('midnight uses nine hours; 07:00 closes only previous dates in both tables,
    assert.equal(rows[1].out,null,'one second below nine hours remains open');assert.equal(rows[2].out,null,'23:39 punch survives midnight');
    assert.equal(rows[4].auto_punched_out,false);assert.equal(rows[4].out_address,'Manual location');
   }
+  await new Promise(setImmediate);assert.deepEqual(logged.sort(),['regular1','regular4','self1','self4'],'each closed punch is logged once');
   assert.equal((await run({mode:'midnight'})).processed,0,'midnight retry is idempotent');
   instant='2026-12-02T01:30:00.000Z';
-  const morning=await run({mode:'previous_day'});assert.equal(morning.error,undefined);assert.equal(morning.regularProcessed,2);assert.equal(morning.selfAttendanceProcessed,2);
+  const morning=await run({mode:'previous_day'});assert.equal(morning.error,undefined);assert.equal(morning.regularProcessed,2);assert.equal(morning.selfAttendanceProcessed,2);await new Promise(setImmediate);assert.equal(logged.length,8);
   for(const [table,id,out] of [['attendance','attendance_id','punch_out_time'],['self_attendance_records','id','punch_out']]){
    const rows=(await db.query(`SELECT ${id} id,auto_punched_out,${out} AS out,out_address FROM ${table} ORDER BY ${id}`)).rows;
    assert.deepEqual(rows.filter(r=>r.auto_punched_out).map(r=>r.id),[1,2,3,4]);

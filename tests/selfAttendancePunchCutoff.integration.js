@@ -64,10 +64,11 @@ async function main() {
     await client.query(sql);assert.equal((await utility.getPunchSettings()).enabled,true,'Schema initialization preserves the saved switch');
     assert.equal((await setting('get',3)).body.data.enabled,true,'Superadmin role has access');
     assert.equal((await client.query('SELECT actor_user_id FROM self_attendance_punch_setting_history')).rows[0].actor_user_id,1);
+    const logged=[],attendanceLogger={logAttendance:(action,entry)=>{logged.push([action,entry.by.selfId]);assert.equal(entry.kind,'self');assert.ok(entry.recordId);}};
     const router={routes:[],middleware:[],use(...h){this.middleware.push(...h);}};
     for(const method of ['get','put','post']) router[method]=(url,...handlers)=>router.routes.push({method,url,handlers});
     load('../routes/selfAttendancePunchCutoffRoutes.js',{'express':{Router:()=>router},'../config/db':pool,'../middleware/selfAttendanceAuth':(req,res,next)=>next(),
-      '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},'../utils/selfAttendancePunchCutoff':utility});
+      '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},'../utils/selfAttendancePunchCutoff':utility,'../utils/attendanceLogger':attendanceLogger});
     async function run(method,url,actor,options={}) {
       const req={self_attendance:{self_attendance_id:actor},params:{employee:person,date:'2026-10-14'},body:{},...options};
       const res={code:200,status(n){this.code=n;return this;},json(body){this.body=body;return this;}};
@@ -169,7 +170,7 @@ async function main() {
       '../utils/selfAttendanceRecordsSite':require('../utils/selfAttendanceRecordsSite'),
       '../utils/selfAttendanceRecordsBlock':blocks,
       '../utils/selfAttendanceRecordsIdentity':require('../utils/selfAttendanceRecordsIdentity'),
-      '../config/db':pool,'../utils/selfAttendancePunchCutoff':utility,
+      '../config/db':pool,'../utils/selfAttendancePunchCutoff':utility,'../utils/attendanceLogger':attendanceLogger,
       '../utils/logger':{info(){},warn(){},error:(label,e)=>console.error(label,e)},
       '../utils/faceService':{verifyFaceMatch:async()=>{faceCalls++;return {isMatch:faceAllowed};}},
       '../config/awsConfig':{},'../utils/s3SelfPunch':{getSignedS3Url:async v=>v,uploadToS3:async()=>null},
@@ -183,12 +184,13 @@ async function main() {
       await controller.punchIn({self_attendance:{self_attendance_id:employee,ward_id:1,zone_id:1,city_id:1},body:{selfie_base64:'eA==',latitude:22,longitude:75},headers:{}},res);
       return res;
     };
-    geoAllowed=false;assert.equal((await punch(person)).code,403);assert.equal(faceCalls,0,'geofencing precedes biometrics');
+    logged.length=0;geoAllowed=false;assert.equal((await punch(person)).code,403);assert.equal(faceCalls,0,'geofencing precedes biometrics');
     geoAllowed=true;faceAllowed=false;assert.equal((await punch(person)).code,403);
     assert.equal((await client.query('SELECT COUNT(*)::int AS n FROM self_attendance_records')).rows[0].n,0,'failed verification creates no request');
     faceAllowed=true;const late=await punch(person);
     assert.equal(late.code,200);assert.equal(late.body.status,'in-consideration');assert.equal(late.body.punch_in_time,null);
     assert.ok(late.body.attempted_punch_in);assert.equal((await punch(person)).code,409,'pending attempt cannot be resubmitted');
+    assert.deepEqual(logged,[['Late punch-in request',person]],'refused and repeated attempts are not logged');
     const todayStatus=async()=>{
       const res={status(){return this;},json(body){this.body=body;return this;}};
       await controller.getTodayStatus({self_attendance:{self_attendance_id:person}},res);return res.body.data;
@@ -201,7 +203,7 @@ async function main() {
     assert.equal(outRes.code,409);assert.equal(faceCalls,beforeOutFaces,'pending punch-out blocked before biometrics');
     const requestDate=(await client.query('SELECT date::text AS date FROM self_attendance_records WHERE self_attendance_id=$1',[person])).rows[0].date;
     await run('post','/requests/:employee/:date',pm,{params:{employee:person,date:requestDate},body:{decision:'reject'}});
-    assert.equal((await todayStatus()).status,'punch-not-accepted');
+    assert.equal((await todayStatus()).status,'punch-not-accepted');assert.deepEqual(logged.at(-1),['Late punch-in rejected',pm]);
     const rejectedToday=await todayStatus();assert.equal(rejectedToday.approval_progress.pm.status,'rejected');assert.equal(rejectedToday.approval_progress.pm.reviewer_name,'PM');assert.equal(rejectedToday.approval_progress.ho.status,'not_required');
     const normal=await punch(outside);assert.equal(normal.code,200);assert.equal(normal.body.status,'present');assert.ok(normal.body.punch_in_time,'no cutoff preserves normal attendance');
     // Recreate a pending request for the disable test; final decisions remain
@@ -209,7 +211,7 @@ async function main() {
     await client.query('DELETE FROM self_attendance_records WHERE self_attendance_id=$1',[person]);
     await client.query('DELETE FROM self_attendance_punch_activity WHERE self_attendance_id=$1 AND attendance_date=$2',[person,requestDate]);
     await punch(person);
-    await run('post','/requests/:employee/:date',pm,{params:{employee:person,date:requestDate},body:{decision:'allow',note:'Verified late arrival'}});
+    await run('post','/requests/:employee/:date',pm,{params:{employee:person,date:requestDate},body:{decision:'allow',note:'Verified late arrival'}});assert.deepEqual(logged.at(-1),['Late punch-in allowed',pm]);
     const pmApproved=await todayStatus();assert.equal(pmApproved.approval_progress.pm.status,'approved');assert.equal(pmApproved.approval_progress.pm.reviewer_name,'PM');assert.equal(pmApproved.approval_progress.ho.status,'pending');assert.ok(pmApproved.approval_progress.pm.reviewed_at);
     const monthlyRes={code:200,status(n){this.code=n;return this;},json(body){this.body=body;return this;}};
     await controller.getMonthlyAttendance({self_attendance:{self_attendance_id:person},query:{month:requestDate.slice(0,7)}},monthlyRes);

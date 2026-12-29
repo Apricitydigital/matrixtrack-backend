@@ -124,6 +124,7 @@ const router = express.Router();
 const {resolveRegularRequest,resolveEmployeeAlias,hasRelation}=require('../../utils/employeeAliases');
 router.use(resolveRegularRequest);
 const pool = require("../../config/db");
+const { logAttendance } = require("../../utils/attendanceLogger");
 const bcrypt = require("bcryptjs");
 const multer = require("multer");
 const fs = require("fs");
@@ -1547,6 +1548,10 @@ async function processPunch(
     record.face_match_threshold = faceMatchMeta.threshold;
   }
 
+  logAttendance(
+    punchType === PUNCH_TYPES.OUT ? "Punch out" : punchType === PUNCH_TYPES.MID_IN ? "Mid-shift punch in" : "Punch in",
+    { recordId: record.attendance_id, by: { userId: normalizeId(userId) } }
+  );
   return record;
 }
 
@@ -3919,6 +3924,7 @@ router.post("/mark-leave", authenticate, async (req, res) => {
       );
     }
 
+    logAttendance(`Leave marked: ${leaveType}`, { recordId: result.rows[0].attendance_id, by: { userId: normalizeId(user.user_id) } });
     res.json({ success: true, attendance: result.rows[0] });
   } catch (error) {
     console.error("Mark leave error:", error);
@@ -3982,6 +3988,7 @@ router.post("/unmark-leave", authenticate, async (req, res) => {
       [empId, targetDate]
     );
 
+    if (result.rows[0]) logAttendance("Leave removed", { recordId: result.rows[0].attendance_id, by: { userId: normalizeId(user.user_id) } });
     res.json({ success: true, attendance: result.rows[0] });
   } catch (error) {
     console.error("Unmark leave error:", error);
