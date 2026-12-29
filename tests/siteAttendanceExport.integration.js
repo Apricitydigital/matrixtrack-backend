@@ -48,6 +48,8 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
       INSERT INTO self_attendance_leave_requests(self_attendance_id, requested_date, leave_type, status) VALUES ('${selfId}', '2026-12-02', 'CASUAL', 'approved');
       CREATE TABLE self_attendance_holidays(id SERIAL PRIMARY KEY, holiday_date DATE, holiday_name TEXT, city_id INT, zone_id INT, ward_id INT, kothi_id INT);
       INSERT INTO self_attendance_holidays(holiday_date, holiday_name, city_id, zone_id, ward_id, kothi_id) VALUES ('2026-12-03', 'City Day', 1, NULL, NULL, NULL);
+      CREATE TABLE week_off_rules(id BIGSERIAL PRIMARY KEY, site_id INT, emp_id INT, week_off_days INT[], effective_from DATE);
+      INSERT INTO week_off_rules(site_id, week_off_days, effective_from) VALUES (101, ARRAY[2,5], '2026-12-01');
       CREATE FUNCTION self_attendance_is_week_off(emp UUID, day DATE) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT EXTRACT(DOW FROM day) = 0 $$;
     `);
 
@@ -110,7 +112,7 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     let buffer;
     await downloadHandler(
       {
-        query: { group_by: 'simple', start_date: '2026-12-01', end_date: '2026-12-03', format: 'xlsx' },
+        query: { group_by: 'simple', start_date: '2026-12-01', end_date: '2026-12-04', format: 'xlsx' },
         body: {},
         protocol: 'https',
         get: () => 'portal.matrixtrack.in',
@@ -130,7 +132,7 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     await workbook.xlsx.load(buffer);
     const reportSheet = workbook.getWorksheet('Report');
     assert.equal(reportSheet.getRow(2).getCell(1).text, 'Site Name: ICCC Site');
-    assert.equal(reportSheet.getRow(3).getCell(1).text, 'Attendance Duration: 2026-12-01 – 2026-12-03');
+    assert.equal(reportSheet.getRow(3).getCell(1).text, 'Attendance Duration: 2026-12-01 – 2026-12-04');
     const reportRows = reportSheet.getSheetValues();
     const headers = reportRows[5];
     const row = reportRows[6];
@@ -142,6 +144,9 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     assert.equal(row[headers.indexOf('Aadhaar Number')], '111122223333');
     assert.equal(row[headers.indexOf('HD')], 1);
     assert.equal(row[headers.indexOf('CL')], 1);
+    // Tuesday 1 Dec was worked, so only the empty Friday 4 Dec becomes a week off.
+    assert.deepEqual(['P', 'WO', 'A'].map((code) => row[headers.indexOf(code)]), [1, 1, 0]);
+    assert.equal(row.filter((cell) => cell === 'WO').length, 1);
     assert.equal(row[headers.indexOf('Site In-charge Remarks')], '2026-12-01: Shift covered properly');
 
     const dailySheet = workbook.getWorksheet('Daily Details');
@@ -153,6 +158,15 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     assert.ok(
       dailySheet.getSheetValues().some((r) => Array.isArray(r) && r.includes('Shift covered properly'))
     );
+
+    // "Absentees only" leaves out worked days, so an empty cell there is not a week off.
+    await downloadHandler(
+      { query: { group_by: 'simple', start_date: '2026-12-01', end_date: '2026-12-04', format: 'xlsx', absentees_only: 'true' }, body: {}, protocol: 'https', get: () => 'portal.matrixtrack.in' },
+      { setHeader() {}, send(b) { buffer = b; }, status(code) { throw new Error(`Unexpected status ${code}`); } }
+    );
+    const filtered = new ExcelJS.Workbook();
+    await filtered.xlsx.load(buffer);
+    assert.ok(!filtered.getWorksheet('Report').getRow(6).values.includes('WO'));
 
     // Verify getDateRangeAttendanceDetails returns exact YYYY-MM-DD text dates without UTC shift
     const detailsRows = (

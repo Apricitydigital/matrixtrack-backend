@@ -96,6 +96,8 @@ async function mergePlan(client,kind,targetId,sourceIds,options={}) {
 async function moveReferences(client,plan) {
  if(plan.crossAliases?.length)await client.query('UPDATE workforce_cross_attendance_aliases SET target_id=$1 WHERE target_kind=$2 AND target_id=ANY($3::text[])',[plan.targetId,plan.kind,plan.sourceIds]);
  await require('./selfAttendanceMergeWeeklyOff').consolidateWeeklyOff(client,plan.weeklyOff);
+ for(const link of plan.links)if(link.table==='week_off_rules')
+  await client.query(`DELETE FROM week_off_rules WHERE ${quote(link.column)}::text=ANY($1::text[])`,[plan.sourceIds]);
  if(plan.kind==='self_attendance'){
   const settings=new Set(['self_attendance_designation_assignments','self_attendance_site_access','self_attendance_geofences','self_attendance_leave_allocations','self_attendance_punch_cutoffs','self_attendance_records_blocks']);
   for(const table of settings)if(plan.links.some(link=>link.table===table && link.column==='self_attendance_id'))

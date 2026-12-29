@@ -8,6 +8,18 @@ In the admin web app, open **SelfAttendance Designations** in the sidebar (`/sel
 
 Delegate access using the `self-attendance-weekly-off` module (`view` or `write`), exposed in Settings and as `self_attendance_weekly_off` in Admin Management. The dedicated page requires this module's permission independently of Settings access. Backend assignment operations require admin authentication, module permission, and city scope. A partial-city admin cannot remove an existing site assignment outside that scope.
 
+## Week offs for a site or an employee
+
+Admins with `self-attendance-weekly-off` write access open **Employee Management > Week Offs** (`/week-offs`) and save weekly days for everyone at a site or for one employee, Regular or Self Attendance. Rows are only added to `week_off_rules` (`20261229_week_off_rules.sql`), so the table is also the history.
+
+- The setting saved last wins from its start date. A site setting covers people added later and replaces individual settings saved before it, including Self Attendance schedules set in the app or by leave allocation. An individual setting saved afterwards is the exception.
+- Saving no days on this page means no week off. An empty schedule from registration approval or leave allocation only means nothing was chosen, so the site setting applies. Approved one-day swaps still apply on top.
+- Past start dates are allowed here, unlike in the app. For Self Attendance employees they change past weekly offs and therefore paid days.
+- For Regular employees the setting only affects how attendance reports show days without attendance. Present and absent totals do not change.
+- Merging duplicates keeps the main account's setting.
+
+API: `GET /admin/week-offs`, `GET /admin/week-offs/:siteId/employees`, `POST /admin/week-offs` with `site_id`, `week_off_days` (0 = Sunday), `effective_from`, and for one employee `employee_kind` (`regular` or `self`) and `employee_id`. All are limited to the admin's cities and zones.
+
 ## SelfAttendance app
 
 - Project Head / Site Head: **Workspace > Week Off**, employee search/site filter, one initial repeating setup per employee, template download and `.xlsx` upload. Existing schedules stay active until that initial setup. The setup allowance belongs to the employee and cannot be reset by switching Project Heads or sites.
