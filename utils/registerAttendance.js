@@ -14,7 +14,7 @@ async function employee(db,id,lock=false){
  return row;
 }
 async function audit(db,before,after,actor,action){
- await db.query('INSERT INTO register_attendance_audit(request_id,actor_id,action,before_record,after_record) VALUES($1,$2,$3,$4,$5)',[after.id,actor,action,before?JSON.stringify(before):null,JSON.stringify(after)]);
+ await db.query('INSERT INTO register_attendance_audit(request_id,actor_id,action,before_record,after_record) VALUES($1,$2,$3,$4,$5)',[after.id||null,actor,action,before?JSON.stringify(before):null,JSON.stringify(after)]);
 }
 async function notify(db,row){
  const pending=row.status==='pending_ho'||row.status==='pending_hod';
@@ -71,7 +71,8 @@ async function markAttendance(db,actor,body){
  const e=await employee(db,body.emp_id,true);await access(db,actor,e.ward_id,'pm');
  const request=(await db.query(`SELECT * FROM register_attendance_requests WHERE emp_id=$1 AND requested_by=$2 AND site_id=$3
   AND status='approved' AND starts_on <= $4::date AND ends_on >= $4::date FOR UPDATE`,[e.emp_id,actor,e.ward_id,date])).rows[0];
- if(!request)fail('No active Register Attendance approval for this employee.',403);
+ // Project Heads mark half-days directly; an active approval is linked when there is one.
+ if(!request&&body.status!=='half-day')fail('No active Register Attendance approval for this employee.',403);
  if((await db.query(`SELECT 1 FROM attendance WHERE emp_id=$1 AND date=$2::date AND
   (punch_in_time IS NOT NULL OR punch_out_time IS NOT NULL OR mid_shift_punch_in_time IS NOT NULL OR leave_type IS NOT NULL OR register_status IS NOT NULL)`,[e.emp_id,date])).rows.length)fail('Attendance is already marked for today.',409);
  const actorName=(await db.query('SELECT full_name FROM self_attendance_employees WHERE id=$1',[actor])).rows[0]?.full_name;
@@ -80,7 +81,7 @@ async function markAttendance(db,actor,body){
   ON CONFLICT(emp_id,date) DO UPDATE SET ward_id=EXCLUDED.ward_id,register_status=EXCLUDED.register_status,
    register_request_id=EXCLUDED.register_request_id,register_marked_by=EXCLUDED.register_marked_by,register_marked_at=EXCLUDED.register_marked_at,register_marked_by_name=EXCLUDED.register_marked_by_name
   WHERE attendance.punch_in_time IS NULL AND attendance.punch_out_time IS NULL AND attendance.mid_shift_punch_in_time IS NULL AND attendance.leave_type IS NULL AND attendance.register_status IS NULL
-  RETURNING *`,[e.emp_id,date,e.ward_id,body.status,request.id,actor,actorName]);
+  RETURNING *`,[e.emp_id,date,e.ward_id,body.status,request?.id||null,actor,actorName]);
  if(!result.rows.length)fail('Attendance was just marked. Refresh the list.',409);
  await audit(db,null,{...request,attendance:result.rows[0]},actor,`marked_${body.status}`);return result.rows[0];
 }

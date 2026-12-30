@@ -24,7 +24,7 @@ async function fixture(run){const db=new PGlite();try{
   indexFace:async(site,emp)=>{state.indexed.push({site,emp});if(state.indexError)throw state.indexError;return {faceId:`face-${emp}-${++counter}`,collectionId:'matrixtrack-supervisor-site-'+site};},
   matchFaces:async(site,image,roster)=>{if(state.onMatch)await state.onMatch();return state.matchIds.map((emp,i)=>{const employee=roster.find(p=>p.emp_id===emp);return employee?{face:i+1,employee,similarity:99}:{face:i+1,reason:'No matching employee in this kothi'};});},
  };
- state.queries=[];state.releasedErrors=[];
+ state.queries=[];state.releasedErrors=[];state.logged=[];
  const query=async(sql,params)=>{state.queries.push(sql);
   if(sql==='COMMIT'&&state.failCommitOnce){state.failCommitOnce=false;await db.query(sql,params);throw Error('Query read timeout');}
   return sql.includes('pg_try_advisory_lock')?{rows:[{locked:true}]}:sql.includes('pg_advisory_')?{rows:[]}:db.query(sql,params);
@@ -39,10 +39,12 @@ async function fixture(run){const db=new PGlite();try{
   VALUES($1,10,$2,30,'No phone','approved',$3,$4,(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date,(clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date+29)`,[emp,id(1),id(2),id(3)]);
  const routeModule={exports:{}};const fakeMulter=()=>({single:()=> (req,res,next)=>next()});fakeMulter.memoryStorage=()=>({});
  const routeDeps={'express':require('express'),'multer':fakeMulter,'../config/db':pool,'../middleware/selfAttendanceAuth':(req,res,next)=>req.self_attendance?next():res.status(401).json({success:false}),
-  '../utils/selfAttendancePunchCutoff':caps.exports,'../utils/supervisorAttendance':api,'../utils/supervisorFaceIndex':faceApi};
+  '../utils/selfAttendancePunchCutoff':caps.exports,'../utils/supervisorAttendance':api,'../utils/supervisorFaceIndex':faceApi,'../utils/attendanceLogger':{logAttendance:(...entry)=>state.logged.push(entry)}};
  vm.runInNewContext(fs.readFileSync('routes/supervisorAttendanceRoutes.js','utf8'),{module:routeModule,console,require:name=>routeDeps[name]});
  const call=(url,actor=id(1),queryParams={site_id:'10'})=>new Promise((resolve,reject)=>routeModule.exports.handle({method:'GET',url,query:queryParams,headers:{},self_attendance:actor?{self_attendance_id:actor}:null},{statusCode:200,status(n){this.statusCode=n;return this;},json(data){resolve({code:this.statusCode,...data});}},e=>e?reject(e):resolve({code:404})));
- await run({db,pool,api,state,faceApi,enroll,punch,manual,call,id});
+ const postPunch=key=>new Promise((resolve,reject)=>routeModule.exports.handle({method:'POST',url:'/punch',query:{},headers:{},self_attendance:{self_attendance_id:id(1)},file:{buffer:Buffer.from(key)},
+  body:{site_id:10,group:true,punch_type:'in',request_key:key,latitude:22,longitude:75}},{statusCode:200,status(n){this.statusCode=n;return this;},json(data){resolve({code:this.statusCode,...data});}},e=>e?reject(e):resolve({code:404})));
+ await run({db,pool,api,state,faceApi,enroll,punch,postPunch,manual,call,id});
  }finally{await db.close();}}
 
 test('HR-created regular employees need no approval; one-time face storage and saved-photo reuse are scoped',()=>fixture(async({db,api,state,enroll,call})=>{
@@ -65,6 +67,13 @@ test('group capture only marks matched current-kothi employees and never overwri
  assert.ok((await db.query('SELECT image_key FROM supervisor_attendance_captures WHERE id=$1',[before[0].supervisor_in_capture])).rows[0].image_key,'Original evidence remains in the private capture record');
  result=await punch('in',true,'capture_reference_002');assert.equal(result.marked,0);assert.deepEqual((await db.query('SELECT * FROM attendance ORDER BY emp_id')).rows,before);
  result=await punch('out',true,'capture_reference_003');assert.equal(result.marked,2);assert.equal((await db.query('SELECT count(*)::int AS n FROM attendance WHERE punch_out_time IS NOT NULL')).rows[0].n,2);
+}));
+test('a group capture logs each marked employee once, even when the phone retries',()=>fixture(async({db,state,enroll,postPunch})=>{
+ await enroll(1);await enroll(2);state.matchIds=[1,2,99];
+ assert.equal((await postPunch('capture_reference_200')).marked,2);
+ assert.equal((await postPunch('capture_reference_200')).replayed,true);
+ const rows=(await db.query('SELECT attendance_id FROM attendance ORDER BY emp_id')).rows;
+ assert.deepEqual(JSON.parse(JSON.stringify(state.logged)),rows.map(row=>['Punch in',{recordId:row.attendance_id,by:{selfId:id(1)}}]));
 }));
 test('individual matching, idempotency and reusing a capture key with different actions are enforced',()=>fixture(async({db,state,enroll,punch,api,pool})=>{
  await enroll(1);await enroll(2);state.matchIds=[2];assert.equal((await punch('in',false)).marked,0);

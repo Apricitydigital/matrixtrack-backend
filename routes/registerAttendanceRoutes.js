@@ -4,6 +4,7 @@ const auth=require('../middleware/selfAttendanceAuth');
 const {capabilities}=require('../utils/selfAttendancePunchCutoff');
 const {requestPermission,reviewPermission,markAttendance,today}=require('../utils/registerAttendance');
 const {modeFields,modeJoin}=require('../utils/employeeAttendanceMode');
+const {logAttendance}=require('../utils/attendanceLogger');
 const wrap=handler=>async(req,res)=>{try{await handler(req,res);}catch(e){if(!e.status)console.error('[RegisterAttendance]',e.message);res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to process Register Attendance.'});}};
 router.use(auth);
 // Authorization is checked again inside each mutation transaction.
@@ -38,5 +39,9 @@ router.get('/',wrap(async(req,res)=>{
 async function transaction(fn){const client=await pool.connect();try{await client.query('BEGIN');const result=await fn(client);await client.query('COMMIT');return result;}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
 router.post('/requests',wrap(async(req,res)=>res.status(201).json({success:true,data:await transaction(db=>requestPermission(db,req.self_attendance.self_attendance_id,req.body))})));
 router.post('/requests/:id/review',wrap(async(req,res)=>res.json({success:true,data:await transaction(db=>reviewPermission(db,req.self_attendance.self_attendance_id,req.params.id,req.body))})));
-router.post('/mark',wrap(async(req,res)=>res.status(201).json({success:true,data:await transaction(db=>markAttendance(db,req.self_attendance.self_attendance_id,req.body))})));
+router.post('/mark',wrap(async(req,res)=>{
+ const actor=req.self_attendance.self_attendance_id,data=await transaction(db=>markAttendance(db,actor,req.body));
+ logAttendance(`Marked ${data.register_status}`,{recordId:data.attendance_id,by:{selfId:actor}});
+ res.status(201).json({success:true,data});
+}));
 module.exports=router;

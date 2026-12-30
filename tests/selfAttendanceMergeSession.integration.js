@@ -38,7 +38,7 @@ module.exports=async({db,pool,call})=>{
   '../utils/selfAttendanceRecordsIdentity':identities,
   '../utils/selfAttendanceRecordsBlock':blocks,
   '../utils/selfAttendancePunchCutoff':{...cutoff,ensurePunchCutoffSchema:async()=>{},getPunchSettings:async()=>(await pool.query('SELECT enabled FROM self_attendance_punch_settings WHERE id=1')).rows[0]},
-  '../utils/logger':{info(){},warn(){},error:(...args)=>console.error(...args)},
+  '../utils/logger':{info(){},warn(){},error:(...args)=>console.error(...args)},'../utils/attendanceLogger':{logAttendance(){}},
   '../utils/faceService':{verifyFaceMatch:async key=>{faceCalls++;assert.equal(key,expectedFace);return {isMatch:faceAllowed,confidence:faceAllowed?99:10};}},
   '../config/awsConfig':{},'../utils/s3SelfPunch':{getSignedS3Url:async value=>value,uploadToS3:async()=>null},
   '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},

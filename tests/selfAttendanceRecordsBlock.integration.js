@@ -122,13 +122,16 @@ async function main() {
     await query(`UPDATE users SET permissions='{"assigned_cities":[1],"modules":{"self_attendance_employee_block":"write"}}' WHERE user_id=2`);
 
     let faceCalls = 0, afterFace, recordSite = false;
+    const logged = [];
+    const attendanceLogger = { logAttendance: (action, entry) => { logged.push([action, entry]); } };
+    const recordId = async id => (await query('SELECT id FROM self_attendance_records WHERE self_attendance_id=$1 ORDER BY date DESC LIMIT 1', [id])).rows[0].id;
     const controller = load('../controllers/selfAttendanceRecordsController.js', {
       '../config/db': pool, '../utils/selfAttendanceRecordsIdentity': identity, '../utils/selfAttendanceRecordsBlock': blocks,
       '../utils/selfAttendanceRecordsSite': { hasAttendanceSite: async () => recordSite },
       '../utils/selfAttendancePunchCutoff': { ensurePunchCutoffSchema: async () => {}, getPunchSettings: async () => ({ enabled: false }), loadPunchApprovals: async () => new Map(), approvalProgress: () => null },
       '../utils/logger': { info() {}, warn() {}, error: console.error }, '../utils/faceService': { verifyFaceMatch: async () => { faceCalls++; if (afterFace) await afterFace(); return { isMatch: true }; } },
       '../config/awsConfig': {}, '../utils/s3SelfPunch': { uploadToS3: async () => null }, '../utils/selfAttendanceLeaveSchema': { ensureSelfAttendanceLeaveSchema: async () => {} },
-      '../utils/cityTrafficCost': { trackSuccessfulAttendanceEvent() {} }, './selfAttendanceGeofenceController': { validateSelfAttendanceGeofenceAccess: async () => ({ allowed: true }) }, './consentController': { logUserConsent: async () => {} },
+      '../utils/attendanceLogger': attendanceLogger, '../utils/cityTrafficCost': { trackSuccessfulAttendanceEvent() {} }, './selfAttendanceGeofenceController': { validateSelfAttendanceGeofenceAccess: async () => ({ allowed: true }) }, './consentController': { logUserConsent: async () => {} },
     });
     const punch = async (method, id = person, location = {}) => {
       const res = response();
@@ -138,11 +141,12 @@ async function main() {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     queryLog = [];
     assert.equal((await punch('punchIn')).code, 200, 'normal punch-in still works');
+    assert.deepEqual(JSON.parse(JSON.stringify(logged.splice(0))), [['Punch in', { kind: 'self', recordId: await recordId(person), by: { selfId: person } }]]);
     const accessReads = queryLog.filter(sql => /FROM\s+self_attendance_employees|FROM\s+self_attendance_records_blocks/i.test(sql));
     assert.equal(accessReads.length, 2, 'profile, block and cutoff checks fit the original two DB round trips');
     assert.equal(queryLog.some(sql => /CREATE TABLE/i.test(sql)), false, 'warm punches never repeat block schema DDL');
     queryLog = null;
-    const integrations = load('../controllers/externalApiController.js', { '../config/db': pool, '../utils/selfAttendanceRecordsBlock': blocks, './externalAttendanceReadController': {} });
+    const integrations = load('../controllers/externalApiController.js', { '../config/db': pool, '../utils/selfAttendanceRecordsBlock': blocks, '../utils/attendanceLogger': attendanceLogger, './externalAttendanceReadController': {} });
     const snapshot = (await query('SELECT * FROM self_attendance_records ORDER BY id')).rows;
     assert.equal((await change(2, person, true)).code, 200);
     assert.deepEqual((await query('SELECT * FROM self_attendance_records ORDER BY id')).rows, snapshot, 'blocking never rewrites punches');
@@ -159,9 +163,11 @@ async function main() {
     }
     for (const [method, expected] of [['markSelfAttendancePunchIn',201],['markSelfAttendancePunchOut',200]]) {
       const res = response();
-      await integrations[method]({ body: { self_attendance_id: other }, apiKey: { cityId: 2 } }, res);
+      await integrations[method]({ body: { self_attendance_id: other }, apiKey: { cityId: 2, name: 'Payroll' } }, res);
       assert.equal(res.code, expected, 'unrelated employees can still punch through integrations');
     }
+    const otherId = await recordId(other);
+    assert.deepEqual(JSON.parse(JSON.stringify(logged.splice(0))), ['Punch in', 'Punch out'].map(action => [action, { kind: 'self', recordId: otherId, by: { name: 'Partner API: Payroll' } }]), 'blocked punches are not logged');
     const statusRes = response();
     await controller.getTodayStatus({ self_attendance: { self_attendance_id: person } }, statusRes);
     assert.equal(statusRes.body.data.status, 'blocked'); assert.ok(statusRes.body.data.punch_in, 'today retains existing punch time');
@@ -177,6 +183,7 @@ async function main() {
     assert.equal((await query('SELECT punch_out FROM self_attendance_records WHERE self_attendance_id=$1 AND date=$2', [person, today])).rows[0].punch_out, null);
     assert.equal((await change(2, person, false)).code, 200);
     assert.equal((await punch('punchOut')).code, 200, 'unblock restores normal punch-out');
+    assert.deepEqual(logged.splice(0).map(([action, entry]) => [action, entry.recordId]), [['Punch out', await recordId(person)]]);
     assert.equal((await change(2, primaryId, true)).code, 200);
     for (const id of profileIds) {
       assert.equal((await punch('punchIn', id)).body.code, 'ATTENDANCE_BLOCKED');

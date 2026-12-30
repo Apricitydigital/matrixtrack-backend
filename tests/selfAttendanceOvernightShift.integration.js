@@ -20,7 +20,7 @@ test('overnight Home status and manual punch-out keep the original attendance da
   '../utils/faceService':{verifyFaceMatch:async()=>{faceCalls++;if(afterFace)await afterFace();return {isMatch:face};}},
   '../config/awsConfig':{},'../utils/s3SelfPunch':{uploadToS3:async()=>null},
   '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
-  '../utils/cityTrafficCost':{trackSuccessfulAttendanceEvent(){}},
+  '../utils/cityTrafficCost':{trackSuccessfulAttendanceEvent(){}},'../utils/attendanceLogger':{logAttendance(){}},
   './selfAttendanceGeofenceController':{validateSelfAttendanceGeofenceAccess:async()=>({allowed:geo})},
   './consentController':{logUserConsent:async()=>{}},
  };

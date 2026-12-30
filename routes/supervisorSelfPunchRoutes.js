@@ -5,6 +5,7 @@ const { authorize } = require('../middleware/permissionMiddleware');
 const { attachCityScope } = require('../middleware/cityScope');
 const { requireTransferAdmin, transferRequest } = require('../controllers/selfAttendanceTransferController');
 const { editRequestDetails } = require('../controllers/selfAttendanceDetailsController');
+const { saveSelfAttendanceUan } = require('../controllers/employeeUanController');
 const {
   getRequests,
   getRequestDetails,
@@ -57,5 +58,6 @@ router.post('/requests/:id/approve', authorize('field-access-requests', 'write')
 router.post('/requests/:id/reject', authorize('field-access-requests', 'write'), rejectRequest);
 router.post('/requests/:id/transfer', requireTransferAdmin, authorize('field-access-requests', 'write'), attachCityScope, transferRequest);
 router.patch('/requests/:id/details', requireTransferAdmin, authorize('field-access-requests', 'write'), attachCityScope, editRequestDetails);
+router.put('/requests/:id/uan', requireTransferAdmin, authorize('field-access-requests', 'write'), attachCityScope, saveSelfAttendanceUan);
 
 module.exports = router;

@@ -3,6 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const {test}=require('node:test');
+const {PGlite}=require('@electric-sql/pglite');
 const {migrationConnection}=require('../utils/migrationConnection');
 const {createStartupCron}=require('../utils/startupCron');
 
@@ -92,4 +93,16 @@ test('successful startup warms cutoff/block schema and avoids leave-expiry scan'
  const r=loadRunner();await r.runMigrations();
  assert.equal(r.queries.at(-1),'COMMIT');assert.deepEqual(r.ready,['merge','blocks','cutoff']);
  assert.equal(r.leaveOptions[0].expirePending,false);assert.deepEqual(r.released,[undefined]);
+});
+test('access requests gain UAN columns on every boot safely, before the long migration transaction',async()=>{
+ const r=loadRunner();await r.runMigrations();
+ const step=r.queries.findIndex(sql=>/ALTER TABLE self_punch_requests/.test(sql));
+ assert.ok(step>=0&&step<r.queries.indexOf('BEGIN'),'The table lock is released at once');
+ const db=new PGlite();
+ try{
+  await db.exec('CREATE TABLE self_punch_requests(id INT);INSERT INTO self_punch_requests VALUES(1)');
+  for(let boot=0;boot<2;boot++)await db.exec(r.queries[step]);
+  assert.deepEqual({...(await db.query('SELECT uan,no_uan FROM self_punch_requests')).rows[0]},{uan:null,no_uan:false},'Existing requests stay valid');
+  await assert.rejects(db.query("UPDATE self_punch_requests SET uan='12'"),error=>error.code==='23514');
+ }finally{await db.close();}
 });

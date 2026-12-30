@@ -333,7 +333,7 @@ const parseUserAgent = (uaString) => {
 const maskPayload = (data) => {
   if (!data || typeof data !== "object") return data;
   const masked = { ...data };
-  const keysToMask = ["password", "confirmPassword", "token", "token_hash", "password_hash", "secret"];
+  const keysToMask = ["password", "confirmPassword", "token", "token_hash", "password_hash", "secret", "uan"];
   for (let key of keysToMask) {
     if (key in masked) {
       masked[key] = "[MASKED]";
@@ -433,6 +433,11 @@ const getActionDescription = (req, body, context = null) => {
   const method = req.method;
   const url = req.originalUrl || req.url;
   const id = extractIdFromUrl(url);
+
+  // ── UAN saved in Employee Master, for regular and Self Attendance staff ──
+  if (url.split("?")[0].endsWith("/uan")) {
+    return `Employee Management: Updated UAN - ${body?.name || "unknown"} (${body?.emp_code || "no code"})`;
+  }
 
   // ── Auth Events ──
   if (url.includes("/api/auth/login") || url.includes("/api/auth/supervisor-login")) {

@@ -166,7 +166,7 @@ const getRequests = async (req, res) => {
     const query = `
       ${visibilitySql}
       SELECT 
-        spr.id, spr.full_name, spr.mobile, spr.email, spr.emp_code, spr.status, spr.created_at,
+        spr.id, spr.full_name, spr.mobile, spr.email, spr.emp_code, spr.uan, spr.no_uan, spr.status, spr.created_at,
         (SELECT em.emp_id FROM employee em WHERE em.emp_code = ${employeeMasterCode} LIMIT 1) AS employee_master_id,
         'Self Attendance' AS designation_name, 'Self Attendance' AS department_name,
         spr.selfie_url, spr.aadhar_doc_url,

@@ -133,7 +133,7 @@ async function main(){
     '../utils/selfAttendancePunchCutoff':{ensurePunchCutoffSchema:async()=>{},loadPunchApprovals:cutoff.loadPunchApprovals,approvalProgress:cutoff.approvalProgress},
     '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
     '../utils/logger':{error:(label,error)=>{throw Error(`${label}: ${error.message}`);}},
-    '../utils/faceService':{},'../config/awsConfig':{},'../utils/s3SelfPunch':{},'../utils/cityTrafficCost':{},
+    '../utils/faceService':{},'../config/awsConfig':{},'../utils/s3SelfPunch':{},'../utils/cityTrafficCost':{},'../utils/attendanceLogger':{},
     './selfAttendanceGeofenceController':{},'./consentController':{},
   });
   const res={json(body){this.body=body;},status(code){throw Error(`App monthly failed ${code}`);}};

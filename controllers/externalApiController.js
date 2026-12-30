@@ -5,6 +5,9 @@
 
 const pool = require("../config/db");
 const { withUnblockedAttendance } = require('../utils/selfAttendanceRecordsBlock');
+const { logAttendance } = require('../utils/attendanceLogger');
+
+const logPartner = (req, action, entry) => logAttendance(action, { ...entry, by: { name: `Partner API: ${req.apiKey.name}` } });
 
 const isIsoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
 
@@ -138,12 +141,17 @@ const markPunchIn = async (req, res) => {
        RETURNING attendance_id, emp_id, TO_CHAR(date, 'YYYY-MM-DD') AS date, TO_CHAR(punch_in_time, 'HH24:MI:SS') AS punch_in`,
       [emp_id, targetDate, ward_id, punchTime, address || null, latitude || null, longitude || null]
     );
+    logPartner(req, "Punch in", { recordId: rows[0].attendance_id });
     res.status(201).json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
     console.error("[ExternalAPI] markPunchIn error:", error.message);
     res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Internal server error." } });
   }
 };
+
+// A day marked by a Project Head has no punches or leave, so the database refuses them.
+const refusedByManualMark = (error, res) => error.constraint === "attendance_register_evidence" &&
+  res.status(409).json({ success: false, error: { code: "ALREADY_MARKED", message: "Attendance is already marked for this date." } });
 
 /**
  * POST /api/v1/external/attendance/punch-out
@@ -165,8 +173,10 @@ const markPunchOut = async (req, res) => {
       [punchTime, address || null, latitude || null, longitude || null, emp_id, targetDate]
     );
     if (rows.length === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "No open punch-in record found for this employee on this date." } });
+    logPartner(req, "Punch out", { recordId: rows[0].attendance_id });
     res.json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
+    if (refusedByManualMark(error, res)) return;
     console.error("[ExternalAPI] markPunchOut error:", error.message);
     res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Internal server error." } });
   }
@@ -201,8 +211,10 @@ const editAttendance = async (req, res) => {
       params
     );
     if (rows.length === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Attendance record not found." } });
+    logPartner(req, "Attendance changed", { recordId: rows[0].attendance_id });
     res.json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
+    if (refusedByManualMark(error, res)) return;
     console.error("[ExternalAPI] editAttendance error:", error.message);
     res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Internal server error." } });
   }
@@ -217,8 +229,9 @@ const deleteAttendance = async (req, res) => {
     const blocked = await verifyCityOwnership("attendance", "attendance_id", attendanceId, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This record does not belong to your assigned city." } });
 
-    const { rowCount } = await pool.query(`DELETE FROM attendance WHERE attendance_id = $1`, [attendanceId]);
+    const { rows, rowCount } = await pool.query(`DELETE FROM attendance WHERE attendance_id = $1 RETURNING emp_id, TO_CHAR(date, 'YYYY-MM-DD') AS date`, [attendanceId]);
     if (rowCount === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Attendance record not found." } });
+    logPartner(req, "Attendance deleted", { personId: rows[0].emp_id, date: rows[0].date });
     res.json({ success: true, message: "Attendance record deleted.", meta: meta() });
   } catch (error) {
     console.error("[ExternalAPI] deleteAttendance error:", error.message);
@@ -247,6 +260,7 @@ const markLeave = async (req, res) => {
        RETURNING attendance_id, emp_id, TO_CHAR(date, 'YYYY-MM-DD') AS date, leave_type`,
       [emp_id, targetDate, ward_id, leave_type]
     );
+    logPartner(req, `Leave marked: ${rows[0].leave_type}`, { recordId: rows[0].attendance_id });
     res.status(201).json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
     console.error("[ExternalAPI] markLeave error:", error.message);
@@ -284,6 +298,7 @@ const markSelfAttendancePunchIn = async (req, res) => {
       [self_attendance_id, targetDate, ward_id, zone_id, city_id, latitude || null, longitude || null]
       );
     });
+    logPartner(req, "Punch in", { kind: "self", recordId: rows[0].id });
     res.status(201).json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
@@ -312,6 +327,7 @@ const markSelfAttendancePunchOut = async (req, res) => {
       [latitude || null, longitude || null, self_attendance_id, targetDate]
     ));
     if (rows.length === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "No open punch-in found for this self_attendance on this date." } });
+    logPartner(req, "Punch out", { kind: "self", recordId: rows[0].id });
     res.json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
@@ -345,6 +361,7 @@ const editSelfAttendanceRecords = async (req, res) => {
       params
     );
     if (rows.length === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Record not found." } });
+    logPartner(req, "Attendance changed", { kind: "self", recordId: rows[0].id });
     res.json({ success: true, data: rows[0], meta: meta() });
   } catch (error) {
     console.error("[ExternalAPI] editSelfAttendanceRecords error:", error.message);
@@ -361,8 +378,9 @@ const deleteSelfAttendanceRecords = async (req, res) => {
     const blocked = await verifyCityOwnership("self_attendance_records", "id", id, req.apiKey.cityId, req.apiKey.zoneIds?.length ? req.apiKey.zoneIds : req.apiKey.zoneId, req.apiKey.wardId);
     if (blocked) return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "This record does not belong to your assigned city." } });
 
-    const { rowCount } = await pool.query(`DELETE FROM self_attendance_records WHERE id = $1`, [id]);
+    const { rows, rowCount } = await pool.query(`DELETE FROM self_attendance_records WHERE id = $1 RETURNING self_attendance_id, TO_CHAR(date, 'YYYY-MM-DD') AS date`, [id]);
     if (rowCount === 0) return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Record not found." } });
+    logPartner(req, "Attendance deleted", { kind: "self", personId: rows[0].self_attendance_id, date: rows[0].date });
     res.json({ success: true, message: "Self Attendance record deleted.", meta: meta() });
   } catch (error) {
     console.error("[ExternalAPI] deleteSelfAttendanceRecords error:", error.message);

@@ -1,4 +1,5 @@
 const { readableAadhaar } = require('./selfAttendanceExportData');
+const { regularWeekOffDates } = require('./weekOffRules');
 
 const isoDate = (displayOrIso) => {
   const s = String(displayOrIso || '').trim();
@@ -102,6 +103,12 @@ async function enrichCombinedAttendanceResult(pool, result, { start, end }) {
     }
   }
 
+  // Regular staff have no holiday calendar, so their entries hold week-off days only.
+  const regularCalendarMap = new Map();
+  for (const [id, dates] of await regularWeekOffDates(pool, regIds, start, end)) {
+    regularCalendarMap.set(`regular:${id}`, Object.fromEntries([...dates].map((date) => [date, { is_weekly_off: true, holiday_name: '' }])));
+  }
+
   const enrichedEmployees = employees.map((emp) => {
     const empKey = `${emp.employee_kind}:${emp.source_employee_id || emp.emp_id}`;
     return {
@@ -109,6 +116,7 @@ async function enrichCombinedAttendanceResult(pool, result, { start, end }) {
       ...(aadhaarMap.has(empKey) ? { aadhaar_number: aadhaarMap.get(empKey) } : {}),
       ...(remarksByEmployee.has(empKey) ? { site_remarks: remarksByEmployee.get(empKey) } : {}),
       ...(selfCalendarMap.has(empKey) ? { calendar_days: selfCalendarMap.get(empKey) } : {}),
+      ...(regularCalendarMap.has(empKey) ? { calendar_days: regularCalendarMap.get(empKey) } : {}),
     };
   });
 

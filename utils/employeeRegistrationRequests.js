@@ -48,6 +48,7 @@ async function validateMasters(db,row){
 async function assertNoDuplicate(db,row,exclude=null){
  if(row.uan){
   const duplicate=await db.query(`SELECT 1 FROM employee WHERE uan=$1
+   UNION ALL ${require('./selfAttendanceIdentity').uanRequestSql}
    UNION ALL SELECT 1 FROM employee_registration_requests WHERE status='pending'
    AND uan=$1 AND ($2::uuid IS NULL OR id<>$2) LIMIT 1`,[row.uan,exclude]);
   if(duplicate.rows.length)fail('UAN already belongs to an employee or pending request.',409);

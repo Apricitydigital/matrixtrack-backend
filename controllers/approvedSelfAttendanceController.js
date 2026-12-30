@@ -28,7 +28,7 @@ const getApprovedList = async (req, res) => {
       where: `spr.status = 'approved' AND ${admin ? 'TRUE' : visibilityWhereClause}`,
     });
     const { rows } = await pool.query(`${admin ? '' : getVisibilityCTE()}
-      SELECT spr.id, spr.full_name, spr.mobile, spr.email, spr.emp_code, spr.aadhar_number,
+      SELECT spr.id, spr.full_name, spr.mobile, spr.email, spr.emp_code, spr.uan, spr.aadhar_number,
         spr.city_id, spr.zone_id, spr.ward_id, spr.kothi_id, spr.created_at, spr.updated_at,
         spr.status, c.city_name, z.zone_name,
         COALESCE(${requestSectorId}, spr.ward_id) AS resolved_ward_id,

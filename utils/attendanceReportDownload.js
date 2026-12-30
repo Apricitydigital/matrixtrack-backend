@@ -13,6 +13,7 @@ const SUPPORTED_GROUPINGS = new Set([
 
 const ExcelJS = require('exceljs');
 const { readableAadhaar } = require('./selfAttendanceExportData');
+const { regularWeekOffDates } = require('./weekOffRules');
 
 const formatSiteReportSheet = (sheet, headers, rows, summaryRowData, siteMeta) => {
   sheet.addRow([siteMeta.title || 'Attendance Report']);
@@ -1264,6 +1265,19 @@ a.register_status, TO_CHAR(a.date, 'DD-MM-YYYY') AS attendance_date,
             } else {
               const uniqueDates = [...new Set(allRows.map(r => r.attendance_date).filter(Boolean))].sort();
               allDates.push(...uniqueDates);
+            }
+            // Only days without an attendance row become a week off; P and A counts stay as they are.
+            // Punch filters leave rows out, so a missing row then says nothing about the day.
+            if (startDate && endDate && absOnlyFlag !== true && hasPunchInFlag === null && hasPunchOutFlag === null) {
+              const weekOffs = await regularWeekOffDates(pool, [...employeeMap.keys()], startDate, endDate);
+              for (const [empId, emp] of employeeMap) {
+                for (const date of weekOffs.get(String(empId)) || []) {
+                  const dateKey = date.split('-').reverse().join('-');
+                  if (emp.days[dateKey]) continue;
+                  emp.days[dateKey] = 'WO';
+                  emp.summary.WO = (emp.summary.WO || 0) + 1;
+                }
+              }
             }
             allRows = Array.from(employeeMap.values()).map((row, index) => ({
               sr_no: index + 1,

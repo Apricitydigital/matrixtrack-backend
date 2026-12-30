@@ -67,7 +67,7 @@ Responses containing photos use `Cache-Control: private, no-store`. Never share 
 
 `punch_in` and `punch_out` are clock times in `Asia/Kolkata`; `meta.timezone` makes this explicit. SelfAttendance timestamp fields preserve their offset. Regular legacy timestamp columns represent local wall time; use `date` and clock-time fields when displaying them.
 
-Register attendance is a manual present/half-day/absent record: it has no fabricated punch times or punch images. `status: "Present"` and `register_status: "present"` indicate a valid Register mark even when `punch_in` is `null`. A half-day has `status: "Half Day"` and `register_status: "half-day"`.
+Register attendance is a manual present/half-day/absent record: it has no fabricated punch times or punch images. `status: "Present"` and `register_status: "present"` indicate a valid Register mark even when `punch_in` is `null`. A half-day has `status: "Half Day"` and `register_status: "half-day"`; its `register_request_id` is `null` when a Project Head marked it directly.
 Attendance endpoints return stored records, not a fabricated absent row for every employee. Use `/employees` to retrieve the complete registered roster, including employees without a mark.
 SelfAttendance employee reports follow the current posting after transfer; original saved location IDs are also returned. Regular attendance remains scoped by its saved attendance site.
 

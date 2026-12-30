@@ -124,6 +124,7 @@ const router = express.Router();
 const {resolveRegularRequest,resolveEmployeeAlias,hasRelation}=require('../../utils/employeeAliases');
 router.use(resolveRegularRequest);
 const pool = require("../../config/db");
+const { logAttendance } = require("../../utils/attendanceLogger");
 const bcrypt = require("bcryptjs");
 const multer = require("multer");
 const fs = require("fs");
@@ -817,6 +818,22 @@ async function validatePunchSession(empId, attendanceDate, punchType) {
         status: 400,
         error: "Punch already marked",
         code: "MID_SHIFT_ALREADY_MARKED",
+      };
+    }
+  }
+
+  // A manual register mark has no punches, so the database rejects a punch-in on that row.
+  if (punchType === PUNCH_TYPES.IN) {
+    const marked = await pool.query(
+      `SELECT 1 FROM attendance WHERE emp_id = $1 AND date = $2::date
+        AND to_jsonb(attendance)->>'register_status' IS NOT NULL`,
+      [empId, attendanceDate]
+    );
+    if (marked.rows.length) {
+      return {
+        status: 409,
+        error: "Attendance is already marked for this date.",
+        code: "ALREADY_MARKED",
       };
     }
   }
@@ -1531,6 +1548,10 @@ async function processPunch(
     record.face_match_threshold = faceMatchMeta.threshold;
   }
 
+  logAttendance(
+    punchType === PUNCH_TYPES.OUT ? "Punch out" : punchType === PUNCH_TYPES.MID_IN ? "Mid-shift punch in" : "Punch in",
+    { recordId: record.attendance_id, by: { userId: normalizeId(userId) } }
+  );
   return record;
 }
 
@@ -3845,7 +3866,8 @@ router.post("/mark-leave", authenticate, async (req, res) => {
     }
 
     const existing = await pool.query(
-      `SELECT attendance_id, punch_in_time, punch_out_time, leave_type
+      `SELECT attendance_id, punch_in_time, punch_out_time, leave_type,
+              to_jsonb(attendance)->>'register_status' AS register_status
        FROM attendance WHERE emp_id = $1 AND date = $2 LIMIT 1`,
       [empId, targetDate]
     );
@@ -3853,6 +3875,9 @@ router.post("/mark-leave", authenticate, async (req, res) => {
     const row = existing.rows[0];
     if (row?.punch_in_time) {
       return res.status(409).json({ error: "Attendance already punched for this date." });
+    }
+    if (row?.register_status) {
+      return res.status(409).json({ error: "Attendance is already marked for this date." });
     }
     if (row?.leave_type) {
       return res.status(200).json({ success: true, attendance_id: row.attendance_id, leave_type: row.leave_type });
@@ -3899,6 +3924,7 @@ router.post("/mark-leave", authenticate, async (req, res) => {
       );
     }
 
+    logAttendance(`Leave marked: ${leaveType}`, { recordId: result.rows[0].attendance_id, by: { userId: normalizeId(user.user_id) } });
     res.json({ success: true, attendance: result.rows[0] });
   } catch (error) {
     console.error("Mark leave error:", error);
@@ -3962,6 +3988,7 @@ router.post("/unmark-leave", authenticate, async (req, res) => {
       [empId, targetDate]
     );
 
+    if (result.rows[0]) logAttendance("Leave removed", { recordId: result.rows[0].attendance_id, by: { userId: normalizeId(user.user_id) } });
     res.json({ success: true, attendance: result.rows[0] });
   } catch (error) {
     console.error("Unmark leave error:", error);

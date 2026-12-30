@@ -107,7 +107,9 @@ async function runMigrations() {
     // ── emp_code columns ────────────────────────────────────────────────────
     await client.query(`
       ALTER TABLE self_punch_requests
-        ADD COLUMN IF NOT EXISTS emp_code VARCHAR(50)
+        ADD COLUMN IF NOT EXISTS emp_code VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS uan TEXT CHECK (uan ~ '^[0-9]{12}$'),
+        ADD COLUMN IF NOT EXISTS no_uan BOOLEAN NOT NULL DEFAULT FALSE
     `);
     await client.query(`
       ALTER TABLE self_attendance_employees
@@ -280,6 +282,7 @@ async function runMigrations() {
     // Reapply the recovery guard in the same transaction, after that definition.
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261022_merge_weeklyoff_recovery.sql'), 'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261202_weekly_off_adjustments.sql'), 'utf8'));
+    await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261229_week_off_rules.sql'), 'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261023_non_duplicate_pairs.sql'), 'utf8'));
     client.setStep('self_attendance punch-cutoff schema');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-punch-cutoff-schema'))");
