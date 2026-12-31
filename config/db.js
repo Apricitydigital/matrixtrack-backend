@@ -8,7 +8,7 @@ const pool = new Pool({
   database: process.env.DB_NAME,
   password: process.env.DB_PASSWORD,
   port: process.env.DB_PORT,
-  ssl: { rejectUnauthorized: false },
+  ssl: require('./databaseTls')(process.env),
   max: Number(process.env.DB_POOL_MAX || 30),
   min: Number(process.env.DB_POOL_MIN || 2),
   connectionTimeoutMillis: Number(process.env.DB_CONNECTION_TIMEOUT_MS || 30000),
