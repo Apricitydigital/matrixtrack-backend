@@ -74,6 +74,7 @@ function candidatesSql() {
     WHERE p.is_active=TRUE AND p.reminder_enabled IS DISTINCT FROM FALSE AND $3='punch-in'
       AND NOT self_attendance_is_week_off(p.id,clock.local_now::date)
       AND NOT EXISTS(SELECT 1 FROM self_attendance_leave_requests l WHERE l.self_attendance_id=p.id AND l.requested_date=clock.local_now::date AND l.status='approved')
+      AND NOT EXISTS(SELECT 1 FROM self_attendance_half_days h WHERE h.self_attendance_id=p.id AND h.requested_date=clock.local_now::date AND h.half='second' AND h.status='approved')
       AND NOT EXISTS(SELECT 1 FROM self_attendance_holidays h WHERE h.holiday_date=clock.local_now::date AND h.city_id=p.city_id AND (h.zone_id IS NULL OR h.zone_id=p.zone_id) AND (h.ward_id IS NULL OR h.ward_id=p.ward_id) AND (h.kothi_id IS NULL OR h.kothi_id=p.kothi_id))
       AND NOT EXISTS(SELECT 1 FROM self_attendance_records a WHERE a.self_attendance_id=p.id AND (a.date=clock.local_now::date OR (a.punch_in IS NOT NULL AND a.punch_out IS NULL)))
     UNION

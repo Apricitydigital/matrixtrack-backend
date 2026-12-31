@@ -56,6 +56,7 @@ async function main() {
       INSERT INTO attendance(emp_id,date,punch_in_time) VALUES(1,'2026-10-15','2026-10-15 09:00');`);
     for(const file of ['20261026_register_attendance.sql','20261026_supervisor_attendance.sql'])await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations',file),'utf8'));
     await db.query('UPDATE attendance SET supervisor_in_by=$1,supervisor_in_name=$2',[id(10),'Site Head']);
+    await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261231_self_attendance_half_days.sql'),'utf8'));
     const utility = load('../utils/selfAttendancePunchCutoff.js', { fs, path, '../config/db': client });
     const router = { middleware: [], routes: [], use(fn) { this.middleware.push(fn); }, get(url, fn) { this.routes.push({ url, fn }); } };
     load('../routes/selfAttendanceTeamAttendanceRoutes.js', {
@@ -170,6 +171,13 @@ async function main() {
     await db.query('UPDATE self_attendance_records_blocks SET is_blocked=FALSE WHERE self_attendance_id=$1',[id(10)]);
     const restored=await request(1,{month:'2026-10',view:'employees'});
     assert.equal(restored.body.data[0].employee_id,id(10));assert.equal(restored.body.data[0].is_attendance_blocked,false);
+    // An approved half day sets the status.
+    await db.exec(`
+      INSERT INTO self_attendance_records VALUES('${id(10)}','2026-10-06','2026-10-06 04:00Z','2026-10-06 09:30Z',NULL,'accepted'),('${id(10)}','2026-10-05','2026-10-05 04:00Z','2026-10-05 09:30Z',NULL,'accepted');
+      INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id) VALUES('${id(10)}','2026-10-06','first','14:30','Test','approved','accepted','pm_ho','{}',gen_random_uuid());`);
+    const halfRow=async date=>(await request(1,{month:'2026-10',date,employeeType:'self_attendance'})).body.data.find(r=>r.employee_id===id(10));
+    const marked=await halfRow('2026-10-06');assert.equal(marked.status,'half-day');assert.equal(marked.half_day,'first');
+    const early=await halfRow('2026-10-05');assert.equal(early.status,'present');assert.equal(early.half_day,null);
     // Search-as-you-type: names only, from the same people the report would list.
     await db.exec(`INSERT INTO employee(emp_id,name,emp_code,ward_id,phone) VALUES(101,'Meera Test','K1',1,'9000000001'),(102,'Sameer Test','K2',1,NULL),(103,'Meera Outside','K4',2,NULL);
       INSERT INTO self_attendance_employees VALUES('${id(13)}','Anil Mehta','K3',1,1,1,1,TRUE)`);

@@ -28,6 +28,7 @@ function fixture(){
   '../controllers/selfAttendanceRecordsController':obj(['punchIn','punchOut','getMonthlyAttendance','getTodayStatus','getProfile']),
   '../controllers/selfAttendanceLeaveController':obj(['getMyNotifications','markNotificationRead']),
   '../controllers/selfAttendanceLeaveWorkflowController':obj(['requestLeave','getMyLeaveRequests','getBalance','getTeamRequests','review','getReviewCapabilities']),
+  '../controllers/selfAttendanceHalfDayController':obj(['requestHalfDay','getMyHalfDays','cancelHalfDay','getTeamHalfDays','reviewHalfDay']),
   '../utils/selfAttendancePushService':{sendPushToSelfAttendances:async()=>{throw Error('Unexpected push');}},
   '../controllers/selfAttendancePushController':obj(['registerPushToken','unregisterPushToken']),
   '../controllers/selfAttendanceGeofenceController':obj(['getMyGeofenceStatus','submitSelfAttendanceGeofenceRequest']),
@@ -84,6 +85,12 @@ test('real route mounts keep supervisor/register/weekly-off/cutoff endpoints ahe
    assert.equal(result.code,200);assert.equal(f.seen.at(-1).name,name);
    assert.equal(result.body.data[prefix==='professional'?'professional_id':'self_attendance_id'],id);
   }
+ }
+});
+test('half day routes answer the installed app path and the canonical path',async()=>{
+ const f=fixture(),row='/'+id;
+ for(const prefix of ['professional','self-attendance'])for(const [url,method,name] of [['request','POST','requestHalfDay'],['requests','GET','getMyHalfDays'],[id+'/cancel','POST','cancelHalfDay'],['team-requests','GET','getTeamHalfDays'],['team-requests'+row+'/review','POST','reviewHalfDay']]){
+  assert.equal((await f.request('/api/'+prefix+'/half-day/'+url,{method,...(method==='POST'?{body:{}}:{})})).code,200,url);assert.equal(f.seen.at(-1).name,name);
  }
 });
 test('admin block/report aliases and combined-report filters survive Express query and JSON parsing',async()=>{

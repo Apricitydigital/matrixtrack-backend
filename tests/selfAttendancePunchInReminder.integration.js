@@ -30,12 +30,18 @@ const {PGlite}=require('@electric-sql/pglite');
   await db.query("INSERT INTO self_attendance_holidays VALUES('2026-10-16',1,NULL,NULL,2)");
   await db.query('UPDATE self_attendance_employees SET reminder_enabled=FALSE WHERE id=$1',[id(9)]);
   await db.query("INSERT INTO self_attendance_leave_requests VALUES($1,'2026-10-16','pending')",[id(10)]);
+  await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261231_self_attendance_half_days.sql'),'utf8'));
+  // Only an approved second half means the person is not expected in the morning.
+  for(const [n,half,status] of [[11,'second','approved'],[12,'second','pending'],[13,'first','approved']]){
+   await db.query('INSERT INTO self_attendance_employees(id) VALUES($1)',[id(n)]);await db.query("INSERT INTO self_attendance_punch_cutoffs VALUES($1,'09:30')",[id(n)]);
+   await db.query(`INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id) VALUES($1,'2026-10-16',$2,'14:30','Test',$3,'accepted','pm_ho','{}',gen_random_uuid())`,[id(n),half,status]);
+  }
   const module={exports:{}};const deps={'../config/db':{connect:async()=>client},'./selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async options=>assert.equal(options.expirePending,false)},'./selfAttendancePunchCutoff':{ensurePunchCutoffSchema:async()=>{}},'./selfAttendancePushService':{sendPushToSelfAttendances:async rows=>{pushes.push(...rows);return {sent:rows.length};}}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../utils/selfAttendancePunchInReminder.js'),'utf8'),{require:name=>{if(!(name in deps))throw Error(name);return deps[name];},module,process:{env:{SELF_ATTENDANCE_REMINDER_BATCH_SIZE:'50'}},console});
   const run=module.exports.runSelfAttendancePunchInReminder;
   assert.equal((await run()).sentCount,0,'09:29 IST is before the assigned time');
-  now='2026-10-16T04:00:00Z';assert.equal((await run()).sentCount,2,'09:30 IST sends immediately, not at 09:45');
-  assert.deepEqual(pushes.map(row=>row.self_attendance_id).sort(),[id(1),id(10)]);
+  now='2026-10-16T04:00:00Z';assert.equal((await run()).sentCount,4,'09:30 IST sends immediately, not at 09:45');
+  assert.deepEqual(pushes.map(row=>row.self_attendance_id).sort(),[id(1),id(10),id(12),id(13)]);
   for(const row of pushes){assert.equal(row.metadata.reminder_time,'09:30');assert.ok(templates.some(item=>item.title===row.title&&item.message===row.message));}
   assert.notEqual(pushes[0].title,pushes[1].title,'Message choice is evaluated separately for each employee');
   assert.equal((await run()).sentCount,0,'Repeated cron ticks do not duplicate reminders');

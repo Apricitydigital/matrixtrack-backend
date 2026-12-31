@@ -294,6 +294,7 @@ async function runMigrations() {
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261204_leave_allocation_bulk_permissions.sql'), 'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261204_attendance_site_remarks.sql'), 'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261202_employee_leave_hierarchy.sql'),'utf8'));
+    await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261231_self_attendance_half_days.sql'),'utf8'));
     await client.query("SELECT pg_advisory_xact_lock(hashtext('self-attendance-records-block-schema'))");
     await client.query(fs.readFileSync(path.join(__dirname, 'migrations', '20261021_self_attendance_records_blocks.sql'), 'utf8'));
     await client.query(fs.readFileSync(path.join(__dirname,'migrations','20261208_employee_registration_requests.sql'),'utf8'));

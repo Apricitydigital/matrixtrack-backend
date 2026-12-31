@@ -924,6 +924,14 @@ const getMonthlyAttendance = async (req, res) => {
       leaveByDate[key] = row;
     });
 
+    const halfDayByDate = Object.fromEntries((await pool.query(
+      `SELECT requested_date::text AS date, half, to_char(at_time,'HH24:MI') AS at_time, status
+       FROM self_attendance_half_days
+       WHERE self_attendance_id = $1 AND status IN ('pending','approved')
+         AND requested_date BETWEEN $2::date AND $3::date`,
+      [self_attendance_id, monthStart, monthEnd]
+    )).rows.map(({ date, ...halfDay }) => [date, halfDay]));
+
     const profileResult = await pool.query(
       `SELECT city_id, zone_id, ward_id, kothi_id
        FROM self_attendance_employees
@@ -1003,6 +1011,7 @@ const getMonthlyAttendance = async (req, res) => {
           status = 'present';
           displayHours = '-'; // Don't show live working time if punch-out not done
         }
+        if (record.punch_in && halfDayByDate[dStr]?.status === 'approved') status = 'half-day';
         // If neither punch_in nor punch_out, status stays 'absent'
         if (!record.punch_in) {
           const leaveStatus = leaveByDate[dStr]?.status;
@@ -1029,6 +1038,7 @@ const getMonthlyAttendance = async (req, res) => {
           is_weekly_off: isWeeklyOff,
           leave: leaveByDate[dStr] || null,
           holiday: holidayByDate[dStr] || null,
+          half_day: halfDayByDate[dStr] || null,
         });
 
         if (status === 'present') totalPresent++;
@@ -1040,7 +1050,7 @@ const getMonthlyAttendance = async (req, res) => {
         if (status === 'holiday') totalHoliday++;
         if (!isWeeklyOff) totalWorkingDays++;
 
-      } else if (!isFuture || leaveByDate[dStr] || holidayByDate[dStr] || isWeeklyOff) {
+      } else if (!isFuture || leaveByDate[dStr] || holidayByDate[dStr] || isWeeklyOff || halfDayByDate[dStr]?.status === 'approved') {
         const leave = leaveByDate[dStr] || null;
         const holiday = holidayByDate[dStr] || null;
         let status = 'absent';
@@ -1049,6 +1059,8 @@ const getMonthlyAttendance = async (req, res) => {
         if (leave?.status === 'rejected') status = 'leave-rejected';
         if (holiday) status = 'holiday';
         if (isWeeklyOff && !holiday) status = 'weekly-off';
+        // Shown on the calendar ahead of time; only a worked half day is counted.
+        if (isFuture && halfDayByDate[dStr]?.status === 'approved' && !holiday && !isWeeklyOff) status = 'half-day';
 
         records.push({
           date: dStr,
@@ -1059,6 +1071,7 @@ const getMonthlyAttendance = async (req, res) => {
           is_weekly_off: isWeeklyOff,
           leave,
           holiday,
+          half_day: halfDayByDate[dStr] || null,
         });
         if (status === 'absent' && !isFuture) totalAbsent++;
         if (status === 'leave-approved') totalLeaveApproved++;

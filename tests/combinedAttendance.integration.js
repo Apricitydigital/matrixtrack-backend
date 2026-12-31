@@ -51,6 +51,7 @@ const id=n=>`d0000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
  CREATE TABLE user_city_access(user_id INT,city_id INT);CREATE TABLE user_zone_access(user_id INT,zone_id INT);CREATE TABLE user_kothi_access(user_id INT,ward_id INT);
  CREATE TABLE supervisor_kothi(supervisor_id INT,ward_id INT);CREATE TABLE supervisor_ward(supervisor_id INT,ward_id INT);
  INSERT INTO user_kothi_access VALUES(9,10);`);
+ await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261231_self_attendance_half_days.sql'),'utf8'));
  for(let n=1;n<=8;n++)await db.query(`INSERT INTO self_attendance_employees VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,'face')`,[id(n),n===1?'Same Person':`SelfAttendance ${n}`,n===1?'SAME':`PRO${n}`,n===1?'9999999999':`988888888${n}`,n===2?2:1,n===2?200:100,n===2?20:10,n<7]);
  await db.query('INSERT INTO self_attendance_designation_assignments VALUES($1,2),($1,3)',[id(1)]);
  for(const n of [1,2,3,4,7])await db.query(`INSERT INTO self_attendance_records(id,self_attendance_id,date,punch_in,punch_out,attempted_punch_in,punch_approval_status,auto_punched_out,punch_in_photo_url,city_id,ward_id,zone_id,kothi_id)
@@ -157,6 +158,9 @@ const id=n=>`d0000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
  INSERT INTO attendance(emp_id,ward_id,date,register_status,register_marked_by_name) VALUES(2,10,'2026-10-21','present','Site Head');`);
  r=await call(query);const faceRow=r.body.records.find(row=>row.emp_id==='1');assert.equal(faceRow.attendance_source,'supervisor');assert.equal(faceRow.punched_in_by,'Project Head');assert.equal(faceRow.supervisor_in_capture,id(900));assert.equal(faceRow.punch_in,'09:00:00');assert.equal(faceRow.punch_in_image_url,'https://signed.example.test/supervisor-attendance/private-group.jpg');
  const manualRow=r.body.records.find(row=>row.emp_id==='2');assert.equal(manualRow.attendance_source,'register');assert.equal(manualRow.register_status,'present');assert.equal(manualRow.punch_in,null);assert.equal(manualRow.register_marked_by_name,'Site Head');
+ await db.query(`INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id) VALUES($1,'2026-10-21','second','14:30','Test','approved','accepted','pm_ho','{}',gen_random_uuid())`,[id(1)]);
+ r=await call(query);const halfDay=r.body.records.find(row=>row.source_employee_id===id(1));assert.ok(!halfDay.register_status);assert.equal(halfDay.half_day,'second');assert.equal(halfDay.attendance_source,'punch','A half day request is not a Register entry');
+ assert.ok(r.body.records.filter(row=>row.emp_id.startsWith('self_attendance:')&&row.source_employee_id!==id(1)).every(row=>!row.half_day));
  console.log('PASS: default combined population, type filters, stable identities, IST punches/photos, regular actor names, supervisor/Register source and evidence, multi-designations, leave/pending/rejection, historical inactive rows, separate permission scopes, site/supervisor access and date validation.');
  await db.close();
 })().catch(async error=>{console.error(error);await db.close();process.exitCode=1;});

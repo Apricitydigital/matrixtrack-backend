@@ -146,6 +146,10 @@ const runSelfAttendancePunchInReminder = async (options = {}) => {
             WHERE plr.self_attendance_id=pe.id AND plr.requested_date=ist_now.local_now::date AND plr.status='approved'
           )
           AND NOT EXISTS (
+            SELECT 1 FROM self_attendance_half_days h
+            WHERE h.self_attendance_id=pe.id AND h.requested_date=ist_now.local_now::date AND h.half='second' AND h.status='approved'
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM self_attendance_notifications pn
             WHERE pn.self_attendance_id=pe.id AND pn.type='punch-in-reminder'
               AND COALESCE(pn.metadata->>'reminder_date','')=ist_now.local_now::date::text

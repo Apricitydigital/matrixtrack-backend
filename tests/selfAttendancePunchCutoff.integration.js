@@ -159,6 +159,7 @@ async function main() {
       CREATE TABLE self_attendance_leave_requests(id SERIAL,self_attendance_id UUID,requested_date DATE,status TEXT,leave_type TEXT,reason TEXT,requested_at TIMESTAMPTZ,reviewed_at TIMESTAMPTZ,review_note TEXT,reviewed_by INT);
       CREATE TABLE self_attendance_holidays(id SERIAL,holiday_date DATE,holiday_name TEXT,description TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,created_at TIMESTAMPTZ DEFAULT NOW());
       CREATE FUNCTION self_attendance_is_week_off(UUID,DATE) RETURNS BOOLEAN LANGUAGE SQL AS 'SELECT FALSE';
+      ${fs.readFileSync(path.join(__dirname,'../db/migrations/20261231_self_attendance_half_days.sql'),'utf8')}
       DELETE FROM self_attendance_records;
       DELETE FROM self_attendance_punch_activity WHERE attendance_date IS NOT NULL;
       UPDATE self_attendance_punch_cutoffs SET cutoff_time='00:00';`);
@@ -292,6 +293,33 @@ async function main() {
     const routeEvents=(await client.query("SELECT * FROM self_attendance_punch_activity WHERE self_attendance_id=$1 AND action='route_to_hod'",[ho])).rows;assert.equal(routeEvents.length,1);assert.equal(routeEvents[0].actor_id,null);
     assert.equal((await run('post','/requests/:employee/:date',country,{params:{employee:ho,date:'2001-02-01'},body:{decision:'reject',note:'Not accepted'}})).body.status,'rejected');
     console.log('PASS: HO late punch directly to HOD, self/PM denial, HOD queue/counts, approval audit and employee progress; no HOD cutoff editing.');
+    // Approved half days: arrival time replaces an earlier cutoff, and the calendar shows Half Day whatever the hours.
+    const halfDay=(date,half,at,status='approved')=>client.query(`INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id)
+      VALUES($1,${date},$2,$3,'Test',$4,'accepted','pm_ho','{}',gen_random_uuid())`,[outside,half,at,status]);
+    const today="(NOW() AT TIME ZONE 'Asia/Kolkata')::date";
+    await client.query("INSERT INTO self_attendance_punch_cutoffs(self_attendance_id,cutoff_time,updated_by) VALUES($1,'00:00',$2) ON CONFLICT(self_attendance_id) DO UPDATE SET cutoff_time='00:00'",[outside,pm]);
+    for(const [half,status,expected] of [['second','approved','present'],['second','pending','in-consideration'],['first','approved','in-consideration']]){
+      await client.query('DELETE FROM self_attendance_records WHERE self_attendance_id=$1',[outside]);await client.query('DELETE FROM self_attendance_half_days');
+      await halfDay(today,half,'23:59',status);
+      assert.equal((await punch(outside)).body.status,expected,`${status} ${half} half punch-in`);
+    }
+    await client.query('DELETE FROM self_attendance_half_days');
+    const monthOf=async month=>{const res={status(){return this;},json(body){this.body=body;return this;}};await controller.getMonthlyAttendance({self_attendance:{self_attendance_id:outside},query:{month}},res);return res.body;};
+    await client.query("INSERT INTO self_attendance_records(self_attendance_id,date,punch_in,punch_out) VALUES($1,'2001-03-06','2001-03-06T04:00:00Z','2001-03-06T09:00:00Z'),($1,'2001-03-07','2001-03-07T04:00:00Z','2001-03-07T09:00:00Z')",[outside]);
+    const payableBefore=(await monthOf('2001-03')).summary.total_payable_days;
+    await halfDay("'2001-03-06'",'first','14:30');await halfDay("'2001-03-07'",'first','14:30','pending');await halfDay("'2001-03-08'",'first','14:30');
+    const halfMonth=await monthOf('2001-03'),on=date=>halfMonth.data.find(r=>r.date===date);
+    assert.equal(on('2001-03-06').status,'half-day');assert.deepEqual({...on('2001-03-06').half_day},{half:'first',at_time:'14:30',status:'approved'});
+    assert.equal(on('2001-03-07').status,'present','A pending half day does not change the status');assert.equal(on('2001-03-07').half_day.status,'pending');
+    assert.equal(on('2001-03-08').status,'absent','An approved half day without a punch is still absent');
+    assert.equal(halfMonth.summary.total_half_day,1);assert.equal(halfMonth.summary.total_payable_days,payableBefore,'Pay is untouched');
+    const nextMonth=(await client.query(`SELECT to_char((${today}+INTERVAL '1 month'),'YYYY-MM') AS m`)).rows[0].m;
+    await halfDay(`'${nextMonth}-15'`,'second','14:30');const upcoming=await monthOf(nextMonth);
+    assert.equal(upcoming.data.find(r=>r.date===nextMonth+'-15').status,'half-day');assert.equal(upcoming.summary.total_half_day,0,'An upcoming half day is shown, not counted');
+    await client.query("INSERT INTO self_attendance_leave_requests(self_attendance_id,requested_date,status,leave_type) VALUES($1,$2,'rejected','CASUAL'),($1,$3,'rejected','CASUAL')",[outside,nextMonth+'-16',nextMonth+'-17']);
+    await halfDay(`'${nextMonth}-16'`,'first','14:30');const refused=(await monthOf(nextMonth)).data,refusedOn=day=>refused.find(r=>r.date===`${nextMonth}-${day}`).status;
+    assert.equal(refusedOn('16'),'half-day','A rejected leave does not hide a later approved half day');assert.equal(refusedOn('17'),'leave-rejected');
+    console.log('PASS: approved half days move the late cutoff, show in the calendar and leave payable days unchanged.');
 
   } finally {await db.close();}
 }
