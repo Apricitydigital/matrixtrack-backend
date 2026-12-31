@@ -50,7 +50,12 @@ async function loadPunchInContext(client, id) {
       WHERE self_attendance_id=ANY($2::uuid[]) AND is_blocked=TRUE
       ORDER BY updated_at DESC LIMIT 1
     ) b) AS attendance_block
-    FROM self_attendance_employees p LEFT JOIN self_attendance_punch_cutoffs t ON t.self_attendance_id=p.id
+    FROM self_attendance_employees p
+    -- An approved second half moves the cutoff to the agreed arrival time.
+    LEFT JOIN LATERAL (SELECT GREATEST(c.cutoff_time,(SELECT h.at_time FROM self_attendance_half_days h
+      WHERE h.self_attendance_id=p.id AND h.requested_date=(transaction_timestamp() AT TIME ZONE 'Asia/Kolkata')::date
+        AND h.half='second' AND h.status='approved')) AS cutoff_time
+      FROM self_attendance_punch_cutoffs c WHERE c.self_attendance_id=p.id) t ON TRUE
     CROSS JOIN self_attendance_punch_settings s WHERE p.id=$1 AND s.id=1 FOR SHARE OF s`, [id, attendanceSourceIds(id)]);
   if (!rows.length) throw new Error('Attendance settings are unavailable.');
   const cutoff = rows[0];

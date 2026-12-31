@@ -33,6 +33,7 @@ async function fixture({messageHelpers=require('../utils/siteReminderMessages')}
   UPDATE self_attendance_employees SET kothi_id=3 WHERE emp_code='E8';
   INSERT INTO self_attendance_holidays VALUES('2026-12-08',1,NULL,NULL,3);`);
  const flow=load('utils/siteAttendanceReminders.js',{fs,path,'./siteReminderMessages':messageHelpers,'../config/db':pool,'./punchoutAccountability':{ensureSchema:async()=>{}},'./selfAttendancePushService':{sendPushToSelfAttendances:async(rows,regular)=>{pushes.push({rows,regular});return fail?{sent:0,failed:1}:{sent:rows.length,failed:0};}}});
+ await db.exec(fs.readFileSync('db/migrations/20261231_self_attendance_half_days.sql','utf8'));
  await flow.ensureSchema();await db.exec(fs.readFileSync('db/migrations/20261208_site_attendance_reminders.sql','utf8'));
  await db.exec(fs.readFileSync('db/migrations/20261209_site_reminder_messages.sql','utf8'));
  return {db,pool,flow,pushes,setFail:value=>{fail=value;},setLocked:value=>{locked=value;}};
@@ -66,8 +67,10 @@ test('Send now targets one OFF site; retries recheck punch state, use original a
   f.setLocked(false);assert.equal((await f.flow.run({now})).busy,true);await assert.rejects(f.flow.run({site:1,type:'punch-out',now}),e=>e.status===409);
  }finally{await f.db.close();}
 });
-test('punch-in excludes already marked, approved leave, weekly off, holiday, opt-out and inactive accounts',async()=>{
+test('punch-in excludes already marked, approved leave, approved second half, weekly off, holiday, opt-out and inactive accounts',async()=>{
  const f=await fixture();try{
+  await f.db.query("INSERT INTO self_attendance_employees(id,emp_code) VALUES($1,'E11')",[id(11)]);
+  await f.db.query(`INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id) VALUES($1,'2026-12-08','second','14:30','Test','approved','accepted','pm_ho','{}',gen_random_uuid())`,[id(11)]);
   const result=await f.flow.run({site:1,type:'punch-in',cities:[1],actor:1,now:'2026-12-08T04:00:00Z'});
   assert.equal(result.eligible,2);assert.deepEqual(f.pushes.map(p=>p.rows[0].self_attendance_id).sort(),[id(9),id(10)]);
   assert.equal((await f.flow.run({now:'2026-12-08T14:00:00Z'})).queued,0,'Does not catch up hours later');

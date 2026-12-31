@@ -64,6 +64,7 @@ async function main() {
     const before = await query('SELECT COUNT(*)::int AS n FROM self_attendance_records_blocks');
     assert.equal(before.rows[0].n, 0, 'migration does not block anyone by default');
     await query(fs.readFileSync(path.join(__dirname, '../db/migrations/20261021_self_attendance_records_blocks.sql'), 'utf8'));
+    await query(fs.readFileSync(path.join(__dirname, '../db/migrations/20261231_self_attendance_half_days.sql'), 'utf8'));
     assert.equal((await query('SELECT COUNT(*)::int AS n FROM permissions')).rows[0].n, 2, 'migration is repeatable');
     const cityAccess = async user => {
       const p = (await query('SELECT permissions FROM users WHERE user_id=$1', [user.user_id])).rows[0]?.permissions;

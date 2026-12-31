@@ -36,7 +36,7 @@ function reportQuery(kind,{cities,sites,user,cityScope,start,end,zoneId=null,sec
   LEFT JOIN designation des ON des.designation_id=e.designation_id LEFT JOIN department dept ON dept.department_id=des.department_id`;
  // Employee reports follow the current posting, including punches made before
  // transfer. Keep stored punch locations intact for the separate site-wise report.
- const entries=self_attendance?`SELECT jsonb_build_object('record',to_jsonb(a),'date',a.date::text,'location',${location('geo.city_id','geo.zone_id','geo.ward_id','geo.kothi_id','ac.city_name','az.zone_name',"COALESCE(aw.ward_name,'Site not recorded')")},'leave_type',
+ const entries=self_attendance?`SELECT jsonb_build_object('record',to_jsonb(a),'date',a.date::text,'half_day',self_attendance_half_day(pe.id,a.date),'location',${location('geo.city_id','geo.zone_id','geo.ward_id','geo.kothi_id','ac.city_name','az.zone_name',"COALESCE(aw.ward_name,'Site not recorded')")},'leave_type',
    (SELECT l.leave_type FROM self_attendance_leave_requests l WHERE l.self_attendance_id=pe.id AND l.requested_date=a.date AND l.status='approved' ORDER BY l.id LIMIT 1)) AS entry
    FROM self_attendance_records a
    CROSS JOIN LATERAL(SELECT pe.city_id,pe.zone_id,pe.ward_id,pe.kothi_id) geo
@@ -83,7 +83,7 @@ function normalizeReport(rows) {
    records.push({...person,...entry.location,report_locations:undefined,historical_site_unknown:self_attendance && Boolean(entry.record) && !entry.location?.ward_id,attendance_id:self_attendance?`self_attendance:${a.id || entry.date}`:a.attendance_id,
     source_attendance_id:self_attendance?a.id:a.attendance_id,date,contact_no:person.phone,
     punch_in:punchIn,punch_out:out,mid_shift_punch_in:time(a.mid_shift_punch_in_time,true),
-    register_status:a.register_status,register_request_id:a.register_request_id,register_marked_by:a.register_marked_by,
+    register_status:a.register_status,half_day:punchIn&&entry.half_day||null,register_request_id:a.register_request_id,register_marked_by:a.register_marked_by,
     register_marked_by_name:a.register_marked_by_name,register_marked_at:a.register_marked_at,
     attendance_source:a.register_status?'register':a.supervisor_in_by||a.supervisor_out_by?'supervisor':'punch',
     supervisor_in_name:a.supervisor_in_name,supervisor_out_name:a.supervisor_out_name,

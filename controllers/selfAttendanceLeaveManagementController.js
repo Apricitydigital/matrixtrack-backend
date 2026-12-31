@@ -4,6 +4,13 @@ const { buildVisibilityScope } = require("../utils/selfAttendanceAccess");
 const { ensureSelfAttendanceLeaveSchema } = require("../utils/selfAttendanceLeaveSchema");
 const { fetchUserZoneAccess } = require("../utils/userZoneAccess");
 const { fetchUserKothiAccess } = require("../utils/userKothiAccess");
+const { closeExpired } = require("./selfAttendanceHalfDayController");
+
+// Half days in the shape of a leave request, so one list query serves both.
+const HALF_DAY_SOURCE = `(SELECT id, self_attendance_id, requested_date, 'HALF_DAY' AS leave_type, half, at_time, reason, status,
+  approval_stage, approval_chain, approval_route, requested_at, review_note, reviewed_at, NULL::int AS reviewed_by,
+  NULL::uuid AS pm_reviewer_id, NULL::uuid AS ho_reviewer_id, NULL::uuid AS hod_reviewer_id
+  FROM self_attendance_half_days WHERE status <> 'cancelled')`;
 
 const formatLeaveDate = (value) => {
   if (!value) return "";
@@ -181,7 +188,9 @@ const getLeaveRequests = async (req, res) => {
     kothi_id,
     self_attendance_id,
     date,
+    kind,
   } = req.query;
+  const source = kind === "half-day" ? HALF_DAY_SOURCE : "self_attendance_leave_requests";
 
   const normalizedPage = Math.max(parseInt(page, 10) || 1, 1);
   const normalizedLimit = Math.max(parseInt(limit, 10) || 20, 1);
@@ -190,6 +199,7 @@ const getLeaveRequests = async (req, res) => {
 
   try {
     await ensureSelfAttendanceLeaveSchema();
+    if (kind === "half-day") await closeExpired();
     const { cte, whereClause, params } = buildVisibilityScope(req.user, req.cityScope, "pe");
 
     let filters = `AND ${whereClause} AND pe.is_active = true`;
@@ -227,6 +237,8 @@ const getLeaveRequests = async (req, res) => {
         pe.mobile,
         plr.requested_date,
         plr.leave_type,
+        to_jsonb(plr)->>'half' AS half,
+        LEFT(to_jsonb(plr)->>'at_time', 5) AS at_time,
         plr.reason,
         plr.status,
         plr.approval_stage,
@@ -242,7 +254,7 @@ const getLeaveRequests = async (req, res) => {
         z.zone_name,
         COALESCE(wk.ward_name, wk_req.ward_name) AS ward_name,
         COALESCE(wk.ward_name, wk_req.ward_name) AS kothi_name
-      FROM self_attendance_leave_requests plr
+      FROM ${source} plr
       JOIN self_attendance_employees pe ON pe.id = plr.self_attendance_id
       LEFT JOIN users reviewer ON reviewer.user_id = plr.reviewed_by
       LEFT JOIN self_punch_requests spr ON pe.request_id = spr.id
@@ -269,7 +281,7 @@ const getLeaveRequests = async (req, res) => {
     const countQuery = `
       ${cte}
       SELECT COUNT(*) AS total
-      FROM self_attendance_leave_requests plr
+      FROM ${source} plr
       JOIN self_attendance_employees pe ON pe.id = plr.self_attendance_id
       WHERE 1=1 ${filters}
     `;

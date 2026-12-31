@@ -3349,6 +3349,8 @@ const regularLeave=handler=>async(req,res)=>{try{
 router.get('/self/leave/review-capabilities',authenticate,regularLeave(require('../../controllers/selfAttendanceLeaveWorkflowController').getReviewCapabilities));
 router.get('/self/leave/team-requests',authenticate,regularLeave(require('../../controllers/selfAttendanceLeaveWorkflowController').getTeamRequests));
 router.post('/self/leave/team-requests/:id/review',authenticate,regularLeave(require('../../controllers/selfAttendanceLeaveWorkflowController').review));
+router.get('/self/half-day/team-requests',authenticate,regularLeave(require('../../controllers/selfAttendanceHalfDayController').getTeamHalfDays));
+router.post('/self/half-day/team-requests/:id/review',authenticate,regularLeave(require('../../controllers/selfAttendanceHalfDayController').reviewHalfDay));
 router.get('/self/punchout-followups',authenticate,regularFollowup(async(req,res,id)=>res.json({success:true,data:await punchoutFlow.pending('regular',id)})));
 router.post('/self/punchout-followups/:id/respond',authenticate,regularFollowup(async(req,res,id)=>res.json({success:true,data:await punchoutFlow.respond('regular',id,req.params.id,req.body||{})})));
 router.post('/self/punchout-push/register',authenticate,regularFollowup(async(req,res,id)=>{

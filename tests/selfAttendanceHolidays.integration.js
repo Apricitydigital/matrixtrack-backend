@@ -65,6 +65,7 @@ async function main(){
     await db.query("UPDATE users SET permissions='{}'::jsonb WHERE user_id=3");
     assert.equal((await run('get','/',3)).code,403,'Permission revocation is read from DB');
     const legacy=load('../controllers/selfAttendanceLeaveManagementController.js',{
+      './selfAttendanceHalfDayController':{},
       '../config/db':pool,'../utils/logger':{error(){}},'../utils/selfAttendanceAccess':require('../utils/selfAttendanceAccess'),
       '../utils/selfAttendanceLeaveSchema':{ensureSelfAttendanceLeaveSchema:async()=>{}},
       '../utils/userZoneAccess':{fetchUserZoneAccess:async()=>({all:true,ids:[]})},

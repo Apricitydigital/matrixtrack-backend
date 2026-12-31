@@ -16,6 +16,7 @@ const {
   markNotificationRead,
 } = require("../controllers/selfAttendanceLeaveController");
 const { requestLeave, getMyLeaveRequests, getBalance: getMyLeaveBalance, getTeamRequests, review: reviewTeamLeave, getReviewCapabilities } = require('../controllers/selfAttendanceLeaveWorkflowController');
+const halfDay = require('../controllers/selfAttendanceHalfDayController');
 const { sendPushToSelfAttendances } = require('../utils/selfAttendancePushService');
 const {
   registerPushToken,
@@ -60,6 +61,11 @@ router.get("/leave/balance", getMyLeaveBalance);
 router.get('/leave/review-capabilities',getReviewCapabilities);
 router.get('/leave/team-requests', getTeamRequests);
 router.post('/leave/team-requests/:id/review', reviewTeamLeave);
+router.post('/half-day/request', resolveAttendanceIdentity, halfDay.requestHalfDay);
+router.get('/half-day/requests', resolveAttendanceIdentity, halfDay.getMyHalfDays);
+router.post('/half-day/:id/cancel', resolveAttendanceIdentity, halfDay.cancelHalfDay);
+router.get('/half-day/team-requests', halfDay.getTeamHalfDays);
+router.post('/half-day/team-requests/:id/review', halfDay.reviewHalfDay);
 router.get("/notifications", getMyNotifications);
 router.post("/notifications/:id/read", markNotificationRead);
 router.get('/punch-out-warning', missedPunchOutController.getWarning);

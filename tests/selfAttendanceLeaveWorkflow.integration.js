@@ -46,6 +46,7 @@ async function main() {
     const hodMigration=fs.readFileSync(path.join(__dirname,'../db/migrations/20261016_self_attendance_hod_leave_approval.sql'),'utf8');
     await db.exec(hodMigration);await db.exec(hodMigration);
     await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261202_employee_leave_hierarchy.sql'),'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations/20261231_self_attendance_half_days.sql'),'utf8'));
     const punch = load('../utils/selfAttendancePunchCutoff.js', { fs, path, '../config/db': pool });
     const hierarchy=load('../utils/leaveHierarchy.js',{'./selfAttendancePunchCutoff':punch});
     const utility = load('../utils/selfAttendanceLeaveWorkflow.js', { './leaveHierarchy': hierarchy });
@@ -157,6 +158,12 @@ async function main() {
     for(const record of expiredRequests) {assert.ok(!pending.some(r=>r.id===record.id));assert.ok(rejected.some(r=>r.id===record.id && !r.can_review));}
     console.log('PASS: past PM/HO requests expire once, current/future and approved requests are preserved, audit/notifications persist and pending lists release expired requests.');
     console.log('PASS: PM → HO order, scope, self/dual-role denial, audit snapshots, reviewer names, notifications, quota reservation and period bounds, resubmission, week-off guard and live revocation.');
+    await db.exec(`INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id) VALUES('${id(1)}','2027-02-10','first','14:30','Test','pending','accepted','pm_ho','{}',gen_random_uuid())`);
+    const clash=await submit('2027-02-10',1,'UNPAID');assert.equal(clash.code,409);assert.match(clash.body.message,/half day/i);
+    const waiting=async()=>(await call('getReviewCapabilities',2)).body.pending_count,waitingBefore=await waiting();
+    await db.query('UPDATE self_attendance_half_days SET approval_chain=$1::jsonb',[JSON.stringify({steps:[{approvers:[{kind:'self_attendance',id:id(2)}]}]})]);
+    assert.equal(await waiting(),waitingBefore+1,'Half days count in the approver badge');
+    await db.exec('DELETE FROM self_attendance_half_days');
     // Employee hierarchy and multi-date requests use the same real controllers and SQL.
     await db.exec(`ALTER TABLE users ADD COLUMN role TEXT, ADD COLUMN permissions JSONB, ADD COLUMN is_deleted BOOLEAN DEFAULT FALSE, ADD COLUMN emp_code TEXT;
       INSERT INTO users(user_id,name,role,permissions,emp_code) VALUES(10,'Admin','admin',NULL,NULL),(11,'Reader','admin','{"modules":{"self_attendance_leave_hierarchy":"view"}}',NULL),(12,'Denied','admin','{"modules":{}}',NULL),(20,'Regular reviewer','employee',NULL,'R20');

@@ -51,6 +51,8 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
       CREATE TABLE week_off_rules(id BIGSERIAL PRIMARY KEY, site_id INT, emp_id INT, week_off_days INT[], effective_from DATE);
       INSERT INTO week_off_rules(site_id, week_off_days, effective_from) VALUES (101, ARRAY[2,5], '2026-12-01');
       CREATE FUNCTION self_attendance_is_week_off(emp UUID, day DATE) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT EXTRACT(DOW FROM day) = 0 $$;
+      ${require('node:fs').readFileSync(require('node:path').join(__dirname, '../db/migrations/20261231_self_attendance_half_days.sql'), 'utf8')}
+      INSERT INTO self_attendance_half_days(self_attendance_id,requested_date,half,at_time,reason,status,approval_stage,approval_route,approval_chain,batch_id) VALUES('${selfId}','2026-12-01','first','14:30','Test','approved','accepted','pm_ho','{}',gen_random_uuid());
     `);
 
     const regHandler = createSiteRemarksHandler(pool, 'regular');
@@ -100,6 +102,7 @@ test('site remarks CRUD, self-attendance export enrichment and regular attendanc
     assert.equal(enriched[0].aadhaar_number, '444455556666');
     assert.equal(enriched[0].daily_attendance.length, 3);
     assert.equal(enriched[0].daily_attendance[0].remark, 'Checked register');
+    assert.deepEqual(enriched[0].daily_attendance.map((d) => d.half_day), ['first', null, null]);
     assert.equal(enriched[0].daily_attendance[1].leave_type, 'CASUAL');
     assert.equal(enriched[0].daily_attendance[2].holiday_name, 'City Day');
 

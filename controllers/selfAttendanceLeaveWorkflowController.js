@@ -37,6 +37,7 @@ const requestLeave = endpoint(async (req,res)=>{
   for(const date of [...dates].sort())try{
    const before=(await client.query('SELECT *,requested_date::text AS requested_date FROM self_attendance_leave_requests WHERE self_attendance_id=$1 AND requested_date=$2 FOR UPDATE',[employee,date])).rows[0];
    if(before?.status==='approved'||before?.status==='pending')fail('A leave request is already approved or awaiting approval for this date.',409);
+   if((await client.query("SELECT 1 FROM self_attendance_half_days WHERE self_attendance_id=$1 AND requested_date=$2 AND status IN ('pending','approved')",[employee,date])).rows.length)fail('You already have a half day request for this date.',409);
    if((await client.query('SELECT 1 FROM self_attendance_records WHERE self_attendance_id=$1 AND date=$2 AND (punch_in IS NOT NULL OR attempted_punch_in IS NOT NULL)',[employee,date])).rows.length)fail('Attendance already exists for this date.',409);
    if((await client.query('SELECT self_attendance_is_week_off($1,$2::date) AS off',[employee,date])).rows[0].off)fail('This date is already your assigned Week Off.');
    await requireQuota(client,employee,type,date,before?.id);
@@ -137,7 +138,8 @@ const review=endpoint(async(req,res)=>{
 const getReviewCapabilities=endpoint(async(req,res)=>{
  const who=hierarchy.actor(req),caps=who.kind==='self_attendance'?await capabilities(pool,who.id):{};
  const match=JSON.stringify({steps:[{approvers:[{kind:who.kind,id:who.id}]}]});
- const count=(await pool.query(`SELECT COUNT(*)::int total,COUNT(*) FILTER(WHERE status='pending')::int pending FROM self_attendance_leave_requests WHERE approval_chain @> $1::jsonb`,[match])).rows[0];
+ const count=(await pool.query(`SELECT COUNT(*)::int total,COUNT(*) FILTER(WHERE status='pending')::int pending FROM
+  (SELECT status,approval_chain FROM self_attendance_leave_requests UNION ALL SELECT status,approval_chain FROM self_attendance_half_days) r WHERE approval_chain @> $1::jsonb`,[match])).rows[0];
  const configured=(await pool.query('SELECT 1 FROM self_attendance_leave_hierarchies WHERE steps @> $1::jsonb LIMIT 1',[JSON.stringify([{kind:who.kind,id:who.id}])])).rows.length>0;
  res.json({success:true,...caps,can_view:!!caps.can_view||configured||count.total>0,pending_count:count.pending});
 });

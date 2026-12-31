@@ -1089,6 +1089,7 @@ const getDateRangeAttendanceDetails = async (req, res) => {
         EXISTS(SELECT 1 FROM self_attendance_holidays h WHERE h.holiday_date=cd.date AND h.city_id=pe.city_id
           AND (h.zone_id IS NULL OR h.zone_id=pe.zone_id) AND (h.ward_id IS NULL OR h.ward_id=pe.ward_id) AND (h.kothi_id IS NULL OR h.kothi_id=pe.kothi_id)) AS is_holiday,
         ${reviewedPaidDaySql('pe.id','cd.date')} AS is_payable_day,
+        self_attendance_half_day(pe.id,cd.date) AS half_day,
         pa.punch_in, pa.attempted_punch_in, pa.punch_approval_status,
         pa.punch_out,
         pa.auto_punched_out,
@@ -1371,6 +1372,7 @@ const getEmployeeAttendance = async (req, res) => {
         EXISTS(SELECT 1 FROM self_attendance_holidays h JOIN self_attendance_employees p ON p.id=$1 WHERE h.holiday_date=d::date AND h.city_id=p.city_id
           AND (h.zone_id IS NULL OR h.zone_id=p.zone_id) AND (h.ward_id IS NULL OR h.ward_id=p.ward_id) AND (h.kothi_id IS NULL OR h.kothi_id=p.kothi_id)) AS is_holiday,
         ${reviewedPaidDaySql('$1','d::date')} AS is_payable_day,
+        self_attendance_half_day($1,d::date) AS half_day,
         CASE WHEN a.punch_in IS NULL OR (a.punch_out IS NULL AND d::date < CURRENT_DATE) THEN NULL ELSE EXTRACT(EPOCH FROM (COALESCE(a.punch_out, NOW()) - a.punch_in)) / 3600 END AS hours_worked
       FROM generate_series(make_date($2::int,$3::int,1),(make_date($2::int,$3::int,1)+INTERVAL '1 month - 1 day')::date,INTERVAL '1 day') d
       LEFT JOIN self_attendance_records a ON a.self_attendance_id=$1 AND a.date=d::date
@@ -1386,7 +1388,7 @@ const getEmployeeAttendance = async (req, res) => {
       data: attResult.rows.map(row => ({
         ...row,
         hours_worked: row.hours_worked == null ? '-' : parseFloat(row.hours_worked).toFixed(2),
-        status: row.punch_approval_status==='rejected' ? 'punch-not-accepted' : ['pending_pm','pending_ho','pending_hod'].includes(row.punch_approval_status) ? 'in-consideration' : row.punch_in ? (row.punch_out && parseFloat(row.hours_worked) < 4 ? 'half-day' : 'present') : (row.is_holiday ? 'holiday' : row.is_weekly_off ? 'weekly-off' : 'absent')
+        status: row.punch_approval_status==='rejected' ? 'punch-not-accepted' : ['pending_pm','pending_ho','pending_hod'].includes(row.punch_approval_status) ? 'in-consideration' : row.punch_in ? (row.half_day || (row.punch_out && parseFloat(row.hours_worked) < 4) ? 'half-day' : 'present') : (row.is_holiday ? 'holiday' : row.is_weekly_off ? 'weekly-off' : 'absent')
       }))
     });
 

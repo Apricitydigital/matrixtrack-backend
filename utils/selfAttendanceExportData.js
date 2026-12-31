@@ -38,6 +38,7 @@ async function enrichSelfAttendanceExport(pool, rows, start, end) {
           'auto_punched_out', pa.auto_punched_out,
           'leave_type', lr.leave_type,
           'leave_status', lr.status,
+          'half_day', self_attendance_half_day(pe.id, d.day::date),
           'is_weekly_off', self_attendance_is_week_off(pe.id, d.day::date),
           'holiday_name', (
             SELECT string_agg(h.holiday_name, ', ' ORDER BY h.holiday_name)

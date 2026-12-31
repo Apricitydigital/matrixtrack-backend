@@ -151,7 +151,7 @@ router.get('/', wrap(async (req, res) => {
         THEN ROUND((EXTRACT(EPOCH FROM (a.punch_out-a.punch_in))/3600)::numeric,2) END AS hours_worked,
       CASE WHEN a.punch_approval_status='rejected' THEN 'punch-not-accepted'
         WHEN a.punch_approval_status IN ('pending_pm','pending_ho','pending_hod') THEN 'in-consideration'
-        WHEN a.punch_in IS NOT NULL THEN CASE WHEN a.punch_out IS NOT NULL AND a.punch_out-a.punch_in < INTERVAL '4 hours' THEN 'half-day' ELSE 'present' END
+        WHEN a.punch_in IS NOT NULL THEN CASE WHEN hd.half IS NOT NULL OR a.punch_out IS NOT NULL AND a.punch_out-a.punch_in < INTERVAL '4 hours' THEN 'half-day' ELSE 'present' END
         WHEN EXISTS(SELECT 1 FROM self_attendance_holidays h WHERE h.holiday_date=d::date AND h.city_id=p.city_id
           AND (h.zone_id IS NULL OR h.zone_id=p.zone_id) AND (h.ward_id IS NULL OR h.ward_id=p.ward_id)
           AND (h.kothi_id IS NULL OR h.kothi_id=p.kothi_id)) THEN 'holiday'
@@ -160,10 +160,12 @@ router.get('/', wrap(async (req, res) => {
         WHEN EXISTS(SELECT 1 FROM self_attendance_leave_requests l WHERE l.self_attendance_id=p.id AND l.requested_date=d::date AND l.status='rejected') THEN 'leave-rejected'
         WHEN self_attendance_is_week_off(p.id,d::date) THEN 'weekly-off'
         WHEN d::date>$6::date THEN 'upcoming'
-        ELSE 'absent' END AS status
+        ELSE 'absent' END AS status,
+      hd.half AS half_day
     FROM scoped p LEFT JOIN wards w ON w.ward_id=p.kothi_id
     CROSS JOIN generate_series($2::date,($2::date+INTERVAL '1 month - 1 day')::date,INTERVAL '1 day') d
     LEFT JOIN self_attendance_records a ON a.self_attendance_id=p.id AND a.date=d::date
+    LEFT JOIN self_attendance_half_days hd ON hd.self_attendance_id=p.id AND hd.requested_date=d::date AND hd.status='approved'
     WHERE ($4::date IS NULL OR d::date=$4::date)
   )`;
   if(view==='suggestions'){

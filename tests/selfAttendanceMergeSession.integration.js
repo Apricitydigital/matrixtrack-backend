@@ -27,7 +27,7 @@ module.exports=async({db,pool,call})=>{
  CREATE TABLE permissions(id SERIAL PRIMARY KEY,module TEXT,action TEXT);
  CREATE TABLE self_attendance_holidays(id SERIAL PRIMARY KEY,holiday_date DATE,holiday_name TEXT,description TEXT,city_id INT,zone_id INT,ward_id INT,kothi_id INT,created_at TIMESTAMPTZ DEFAULT NOW());
  CREATE FUNCTION self_attendance_is_week_off(UUID,DATE) RETURNS BOOLEAN LANGUAGE SQL AS 'SELECT FALSE';`);
- for(const migration of ['20261014_self_attendance_punch_cutoff.sql','20261021_self_attendance_records_blocks.sql','20261022_self_attendance_records_site.sql']) await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations',migration),'utf8'));
+ for(const migration of ['20261014_self_attendance_punch_cutoff.sql','20261021_self_attendance_records_blocks.sql','20261022_self_attendance_records_site.sql','20261231_self_attendance_half_days.sql']) await db.exec(fs.readFileSync(path.join(__dirname,'../db/migrations',migration),'utf8'));
  const identities=require('../utils/selfAttendanceRecordsIdentity');
  const blocks=load('../utils/selfAttendanceRecordsBlock.js',{'./selfAttendanceRecordsIdentity':identities});
  blocks.markAttendanceBlockSchemaReady();
